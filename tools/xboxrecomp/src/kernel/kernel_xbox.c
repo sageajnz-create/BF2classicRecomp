@@ -10,8 +10,21 @@
  */
 
 #include "kernel.h"
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+static ULONG xbox_video_flags_from_env(void)
+{
+    ULONG flags = XC_VIDEO_FLAGS_60Hz | XC_VIDEO_FLAGS_HDTV_480p;
+    const char *aspect = getenv("RECOMP_ASPECT");
+    int is_4_3 = (aspect && aspect[0] == '4' &&
+                  (aspect[1] == ':' || aspect[1] == '/') &&
+                  aspect[2] == '3' && aspect[3] == '\0');
+    if (!is_4_3)
+        flags |= XC_VIDEO_FLAGS_WIDESCREEN;
+    return flags;
+}
 
 /* ============================================================================
  * Exported Data Objects
@@ -220,12 +233,12 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         break;
 
     case XC_VIDEO:
-        /* NTSC 4:3, 480i at 60 Hz. The old low-half-word value read as 0 (#301). */
-        if (ValueLength >= sizeof(ULONG)) {
-            *(PULONG)Value = XC_VIDEO_FLAGS_60Hz;
-            if (Type) *Type = 4; /* REG_DWORD */
-            if (ResultLength) *ResultLength = sizeof(ULONG);
-        }
+        /* Report 480p / 60 Hz / Widescreen unless RECOMP_ASPECT=4:3. */
+        if (Type) *Type = 4; /* REG_DWORD */
+        if (ResultLength) *ResultLength = sizeof(ULONG);
+        if (ValueLength < sizeof(ULONG))
+            return 0xC0000023L;
+        *(PULONG)Value = xbox_video_flags_from_env();
         break;
 
     case XC_AUDIO:
@@ -313,7 +326,7 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         memcpy(blk + 0x28, &s_tz.std_bias, 4);
         memcpy(blk + 0x2C, &s_tz.dlt_bias, 4);
         { ULONG v = 1; memcpy(blk + 0x30, &v, 4); }                       /* English */
-        { ULONG v = XC_VIDEO_FLAGS_60Hz; memcpy(blk + 0x34, &v, 4); }
+        { ULONG v = xbox_video_flags_from_env(); memcpy(blk + 0x34, &v, 4); }
         /* 0x58 is MiscFlags (0); DvdRegion is the last field, at 0x5C. */
         { ULONG v = 1; memcpy(blk + 0x5C, &v, 4); }                       /* DVD region 1 */
         if (Type) *Type = 3;
@@ -323,6 +336,78 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
         memcpy(Value, blk, sizeof blk);
         if (ValueLength > sizeof blk)
             memset((uint8_t *)Value + sizeof blk, 0, ValueLength - sizeof blk);
+        break;
+    }
+
+    case XC_FACTORY_SERIAL_NUMBER: {
+        static const char k_serial[12] = {'1','0','0','0','0','0','1','0','0','0','0','1'};
+        if (Type) *Type = 3; /* REG_BINARY */
+        if (ResultLength) *ResultLength = sizeof(k_serial);
+        if (ValueLength < sizeof(k_serial))
+            return 0xC0000023L;
+        memcpy(Value, k_serial, sizeof(k_serial));
+        break;
+    }
+
+    case XC_FACTORY_GAME_REGION: /* North America */
+        if (Type) *Type = 4;
+        if (ResultLength) *ResultLength = sizeof(ULONG);
+        if (ValueLength < sizeof(ULONG))
+            return 0xC0000023L;
+        *(PULONG)Value = 0x00000001u;
+        break;
+
+    case XC_FACTORY_AV_REGION: /* NTSC-M */
+        if (Type) *Type = 4;
+        if (ResultLength) *ResultLength = sizeof(ULONG);
+        if (ValueLength < sizeof(ULONG))
+            return 0xC0000023L;
+        *(PULONG)Value = 0x00400100u;
+        break;
+
+    case XC_FACTORY_ETHERNET_ADDR: {
+        static const uint8_t k_mac[6] = { 0x00, 0x50, 0xF2, 0xBF, 0x00, 0x01 };
+        if (Type) *Type = 3; /* REG_BINARY */
+        if (ResultLength) *ResultLength = sizeof(k_mac);
+        if (ValueLength < sizeof(k_mac))
+            return 0xC0000023L;
+        memcpy(Value, k_mac, sizeof(k_mac));
+        break;
+    }
+
+    case XC_FACTORY_ONLINE_KEY:
+        if (Type) *Type = 3;
+        if (ResultLength) *ResultLength = 16;
+        if (ValueLength < 16)
+            return 0xC0000023L;
+        memset(Value, 0, 16);
+        break;
+
+    case XC_MAX_ALL: {
+        uint8_t eeprom[0x100];
+        static const char k_serial[12] = {'1','0','0','0','0','0','1','0','0','0','0','1'};
+        static const uint8_t k_mac[6] = { 0x00, 0x50, 0xF2, 0xBF, 0x00, 0x01 };
+        memset(eeprom, 0, sizeof(eeprom));
+        /* Factory section (0x30..0x5F) */
+        memcpy(eeprom + 0x34, k_serial, sizeof(k_serial));
+        memcpy(eeprom + 0x40, k_mac, sizeof(k_mac));
+        { ULONG av = 0x00400100u; memcpy(eeprom + 0x58, &av, 4); }
+        /* User settings section (0x60..0xBF, same layout as XC_MAX_OS) */
+        memcpy(eeprom + 0x64, &s_tz.bias, 4);
+        memcpy(eeprom + 0x68, s_tz.std_name, 4);
+        memcpy(eeprom + 0x6C, s_tz.dlt_name, 4);
+        memcpy(eeprom + 0x78, &s_tz.std_date, 4);
+        memcpy(eeprom + 0x7C, &s_tz.dlt_date, 4);
+        memcpy(eeprom + 0x88, &s_tz.std_bias, 4);
+        memcpy(eeprom + 0x8C, &s_tz.dlt_bias, 4);
+        { ULONG v = 1; memcpy(eeprom + 0x90, &v, 4); }
+        { ULONG v = xbox_video_flags_from_env(); memcpy(eeprom + 0x94, &v, 4); }
+        { ULONG v = 1; memcpy(eeprom + 0xBC, &v, 4); }
+        if (Type) *Type = 3;
+        if (ResultLength) *ResultLength = sizeof(eeprom);
+        if (ValueLength < sizeof(eeprom))
+            return 0xC0000023L;
+        memcpy(Value, eeprom, sizeof(eeprom));
         break;
     }
 

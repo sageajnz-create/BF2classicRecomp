@@ -1461,21 +1461,26 @@ VOID __stdcall xbox_AvSendTVEncoderOption(
 
     switch (Option) {
     case AV_OPTION_QUERY_AVPACK:
-        /* Pack type, video standard and refresh rate, in one word.
+        /* Pack type, video standard, and EEPROM video/refresh capabilities.
          *
-         * D3D keys its display-mode table on all three: the row flags carry
-         * the pack in 0x000000FF, the standard in 0x0000FF00 and the refresh
-         * in 0x00C00000 (Half-Life 2's 640x480 60Hz row is 0x00480104).
-         * Returning the pack alone left the standard as 0, which matches no
-         * row, so the mode scan ran off the end of the table and device
-         * creation failed with E_FAIL.
-         *
-         * HDTV pack keeps 480p/720p available to titles that offer them;
-         * NTSC-M and 60Hz are the North American retail default, and match
-         * the region reported by ExQueryNonVolatileSetting. */
-        *Result = AV_PACK_HDTV
-                | (AV_STANDARD_NTSC_M << AV_STANDARD_SHIFT)
-                | AV_REFRESH_60Hz;
+         * D3D keys its display-mode table on all fields: pack in 0xFF,
+         * standard in 0xFF00, widescreen in 0x10000, HDTV 480p/720p/1080i
+         * in 0xE0000, and refresh in 0xC00000. Reading XC_VIDEO from
+         * ExQueryNonVolatileSetting keeps D3D8 CreateDevice's WIDESCREEN
+         * and 480p validation aligned with what titles see in EEPROM. */
+        {
+            ULONG vid_flags = 0;
+            xbox_ExQueryNonVolatileSetting(XC_VIDEO, NULL, &vid_flags,
+                                           sizeof(vid_flags), NULL);
+            *Result = AV_PACK_HDTV
+                    | (AV_STANDARD_NTSC_M << AV_STANDARD_SHIFT)
+                    | AV_REFRESH_60Hz
+                    | (vid_flags & (XC_VIDEO_FLAGS_WIDESCREEN
+                                  | XC_VIDEO_FLAGS_HDTV_480p
+                                  | XC_VIDEO_FLAGS_HDTV_720p
+                                  | XC_VIDEO_FLAGS_HDTV_1080i
+                                  | XC_VIDEO_FLAGS_60Hz));
+        }
         break;
 
     case AV_OPTION_QUERY_MODE:

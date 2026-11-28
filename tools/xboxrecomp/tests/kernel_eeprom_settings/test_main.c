@@ -2,6 +2,7 @@
  * the whole block, which XAPI reads in one query -- agrees with the single
  * queries. */
 #include "kernel.h"
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,19 @@
 /* This settings-only test must never dispatch guest code. */
 void *recomp_lookup(ULONG address) { (void)address; abort(); }
 void *recomp_lookup_manual(ULONG address) { (void)address; abort(); }
+
+#ifdef _WIN32
+/* The Windows runtime links overlay hooks even in a settings-only fixture. */
+bool overlay_is_open(void) { return false; }
+void overlay_set_open(bool open) { (void)open; }
+void overlay_toggle(void) {}
+void overlay_set_mouse_pos(int x, int y) { (void)x; (void)y; }
+void overlay_on_mouse_click(int x, int y, bool down) { (void)x; (void)y; (void)down; }
+void overlay_navigate(int row) { (void)row; }
+void overlay_adjust_value(int delta) { (void)delta; }
+void overlay_activate(void) {}
+void overlay_next_tab(void) {}
+#endif
 
 static LONG host_bias(void)
 {
@@ -84,7 +98,32 @@ int main(void)
             fprintf(stderr, "FAIL: byte 0x%02X past the block is 0x%02X\n", (unsigned)i, blk[i]);
             return 1;
         }
-    printf("PASS: time zone bias %ld (host), XC_MAX_OS block matches the single queries.\n",
+    if (xbox_ExQueryNonVolatileSetting(XC_MAX_ALL, &type, blk, sizeof blk, &len)
+        || type != 3 || len != sizeof blk) {
+        fprintf(stderr, "FAIL: XC_MAX_ALL type %lu length %lu\n", (unsigned long)type, (unsigned long)len);
+        return 1;
+    }
+    static const struct { ULONG index, offset, length, type; } factory[] = {
+        {0x0100, 0x34, 12, 3},
+        {0x0101, 0x40, 6, 3},
+        {0x0102, 0x48, 16, 3},
+        {0x0103, 0x58, 4, 4},
+    };
+    for (i = 0; i < sizeof factory / sizeof factory[0]; i++) {
+        uint8_t value[16];
+        if (xbox_ExQueryNonVolatileSetting(factory[i].index, &type, value, sizeof value, &len)
+            || type != factory[i].type || len != factory[i].length
+            || memcmp(value, blk + factory[i].offset, len) != 0) {
+            fprintf(stderr, "FAIL: factory setting 0x%04lX differs from the EEPROM image\n",
+                    (unsigned long)factory[i].index);
+            return 1;
+        }
+    }
+    if (query(0x0104) != 1) {
+        fprintf(stderr, "FAIL: XC_FACTORY_GAME_REGION must report North America\n");
+        return 1;
+    }
+    printf("PASS: time zone bias %ld (host), user and factory settings match their EEPROM blocks.\n",
            (long)bias);
     return 0;
 }
