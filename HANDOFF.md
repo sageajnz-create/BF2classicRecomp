@@ -52,7 +52,7 @@ Run `git diff -w --stat` to review the 20 non-whitespace modified tracked files:
 - The review aligned launcher mouse slider values with the stored settings and guarded guest memory teardown against an NV2A worker shutdown timeout.
 - Windows MSVC Release and the WSL OpenGL Release build each passed 5/5 CTest checks. The Linux Makefile ran 14 test invocations successfully. The launcher production build, four Windows setup unit tests, and Markdown link check passed.
 - Windows live overlay smoke on the secondary 1080p monitor verified the 60 FPS cap, overlay input suppression, setting persistence, and clean restart.
-- Windows Direct IP smoke confirmed that `-connect 127.0.0.1` reached guest launch data. The loopback test receiver timed out waiting for a datagram. A Windows join against a running game host still needs verification.
+- Windows Direct IP smoke on the secondary monitor confirmed that `-connect 127.0.0.1` reached guest launch data and sent a 9-byte datagram from UDP port 2000 to the loopback receiver on port 1000. The process exited cleanly. A Windows join against a running game host still needs verification.
 - Rebuilt and verified the 12-entry Windows package at `out/windows-release/BF2classicRecomp-v0.1.0-preview.6-Windows-x64.zip`. Its SHA-256 is `28372c5c5d080913090762c6f9ab47b887139671b42167a1eff7d86c21cbfe6c`.
 
 ## Remaining release checks
