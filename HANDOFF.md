@@ -5,15 +5,15 @@ This handoff covers the native Linux OpenGL, XNet/Direct IP, compiler, overlay, 
 ## Native Linux x64 OpenGL release candidate (`v0.1.0-preview.6`)
 
 - **Portable archive:** `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz`
-  - Archive SHA-256: `21f8f334d43be833cd8fbc40175344491e68080402e0249dea9321c309c0b5fa`
-  - Unpacked staging directory: `out/preview6-native/stage/` (7 allowlisted files; verified via `sha256sum -c SHA256SUMS`)
-  - Bundled `swbf2_recomp` binary (built inside clean `ubuntu:24.04` with `gcc 13.3.0`, `CMake 3.28.3`, `-O3 -DNDEBUG -std=gnu11 -fno-strict-aliasing -fwrapv`, `-DBF2_ENABLE_OPENGL=ON`):
-    - SHA-256: `d90a4ba36a1853b0617e64ab4accb1077bb6a9c60a11a2a8c8143175664fa045`
-    - `ldd` dynamic dependencies: `libSDL2-2.0.so.0`, `libm.so.6`, `libepoxy.so.0`, `libc.so.6` (`GLIBC_2.38` max symbol version; no OpenSSL runtime dependency on the compiled binary)
-    - Ubuntu container tests (`logs/cachyos/preview6-native/ubuntu-24.04-build.log`): **5/5 CTest** (`check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets`) and **14/14 Makefile test invocations** passed (`0` failures)
-- **Extracted archive smoke check:** Untarred `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz` to a fresh directory, verified `sha256sum -c SHA256SUMS`, booted `-windowed` into Coruscant at 2× HD (`100.0 FPS`), and closed cleanly via `WM_DELETE_WINDOW` (`exit 0`).
+  - Archive SHA-256: `3aa8529317b271b09d47e19386daf12eda78cc513f3e16c13e39187800805815`
+  - Archive contains seven allowlisted files. Fresh extraction passed `sha256sum -c SHA256SUMS` and the runtime has executable permissions.
+  - Bundled `swbf2_recomp` binary (built from Git commit `baa2ca85779a950f88330f8770e80f64448a6b6a` on the Ubuntu 24.04 WSL filesystem with `gcc 13.3.0`, `CMake 3.28.3`, `-O3 -DNDEBUG -std=gnu11 -fno-strict-aliasing -fwrapv`, `-DBF2_ENABLE_OPENGL=ON`):
+    - SHA-256: `a0e60743b8cffbd09fa71def87c8be14c37f75e659369b27174251f13274076a`
+    - ELF direct dependencies: `libSDL2-2.0.so.0`, `libm.so.6`, `libepoxy.so.0`, `libc.so.6` (`GLIBC_2.38` max symbol version; no OpenSSL runtime dependency on the compiled binary)
+    - Final-source Ubuntu tests (`out/preview6-final-baa2ca8/build.log`): **5/5 CTest** (`check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets`) and **14/14 Makefile test invocations** passed (`0` failures)
+- **Extracted archive smoke check:** The rebuilt archive reached Coruscant team select at 2× HD using OpenGL 4.5 llvmpipe under Xvfb and exited with status 0 after `WM_DELETE_WINDOW`. See `out/preview6-final-baa2ca8/smoke.log` and `smoke.png` in the same directory.
 
-## Verified CachyOS & Ubuntu 24.04 runtime matrix (`2026-11-29`)
+## Earlier CachyOS & Ubuntu 24.04 runtime matrix (`2026-11-29`)
 
 1. **Compiler wraparound & UB fixes (`[NULL]` labels + Awards overlap resolved):**
    - Added `-fno-strict-aliasing -fwrapv` to both `bf2_recomp/CMakeLists.txt` and `bf2_recomp/Makefile`.
@@ -57,11 +57,10 @@ Run `git diff -w --stat` to review the 20 non-whitespace modified tracked files:
 
 ## Remaining release checks
 
-1. Rebuild the Ubuntu 24.04 Linux archive from the final source before publishing. The archive described above predates the NV2A teardown guard.
-2. Hardware QA:
+1. Hardware QA:
    - Cross-machine System Link / Direct IP across two separate physical PCs on a LAN.
    - Live speaker audio check on Windows & Linux target hardware (automated Linux tests avoided touching host audio per workspace rules and used `SDL_AUDIODRIVER=disk` + `RECOMP_AUDIO_NO_OUTPUT=1`).
    - Physical controller input and Bazzite/SteamOS handheld acceptance.
-3. Publish the matching release archives and `SHA256SUMS` to GitHub Releases after release validation. Catalog installation remains pending. See [release documentation](docs/RELEASE.md).
+2. Publish the matching release archives and `SHA256SUMS` to GitHub Releases after release validation. Catalog installation remains pending. See [release documentation](docs/RELEASE.md).
 
 See [docs/BUILD.md](docs/BUILD.md), [docs/CONTROLS.md](docs/CONTROLS.md), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/RELEASE.md](docs/RELEASE.md), and [docs/history/port-log.md](docs/history/port-log.md).
