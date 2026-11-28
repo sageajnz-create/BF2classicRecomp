@@ -95,8 +95,13 @@ export async function invoke<T = unknown>(
       return res.json() as Promise<T>;
     }
     case "get_servers": {
-      const source = encodeURIComponent(String(args?.source ?? "internet"));
+      const source = encodeURIComponent(String(args?.source ?? "lan"));
       const res = await fetch(`/api/servers?source=${source}`);
+      if (!res.ok) throw new Error(await res.text());
+      return res.json() as Promise<T>;
+    }
+    case "get_runtime_diagnostics": {
+      const res = await fetch("/api/diagnostics");
       if (!res.ok) throw new Error(await res.text());
       return res.json() as Promise<T>;
     }

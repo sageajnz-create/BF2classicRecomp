@@ -35,6 +35,15 @@ pub struct RecompConfig {
     // [Kernel]
     pub dispatch_gate: u32,
     pub save_dir: Option<String>,
+
+    // [Audio]
+    pub audio_volume: u32,
+    pub audio_mute: u32,
+
+    // [Network]
+    pub player_name: String,
+    pub session_name: String,
+    pub net_port_base: u32,
 }
 
 impl Default for RecompConfig {
@@ -67,6 +76,13 @@ impl Default for RecompConfig {
 
             dispatch_gate: 1,
             save_dir: None,
+
+            audio_volume: 100,
+            audio_mute: 0,
+
+            player_name: "Trooper".to_string(),
+            session_name: "SWBF2 Recomp Match".to_string(),
+            net_port_base: 0,
         }
     }
 }
@@ -103,6 +119,12 @@ impl RecompConfig {
 
         if self.mouse_acc < 1.0 { self.mouse_acc = 1.0; }
         if self.mouse_acc > 3.0 { self.mouse_acc = 3.0; }
+
+        if self.audio_volume > 100 { self.audio_volume = 100; }
+        if self.audio_mute > 1 { self.audio_mute = 1; }
+        if self.net_port_base > 30000 { self.net_port_base = 30000; }
+        if self.player_name.trim().is_empty() { self.player_name = "Trooper".to_string(); }
+        if self.session_name.trim().is_empty() { self.session_name = "SWBF2 Recomp Match".to_string(); }
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
@@ -145,6 +167,21 @@ impl RecompConfig {
         if let Some(kernel) = ini.section(Some("Kernel")) {
             if let Some(v) = kernel.get("dispatch_gate") { if let Ok(n) = v.parse() { config.dispatch_gate = n; } }
             if let Some(v) = kernel.get("save_dir") { config.save_dir = Some(v.to_string()); }
+        }
+
+        if let Some(audio) = ini.section(Some("Audio")) {
+            if let Some(v) = audio.get("volume").or_else(|| audio.get("audio_volume")) {
+                if let Ok(n) = v.parse() { config.audio_volume = n; }
+            }
+            if let Some(v) = audio.get("mute").or_else(|| audio.get("audio_mute")) {
+                if let Ok(n) = v.parse() { config.audio_mute = n; }
+            }
+        }
+
+        if let Some(net) = ini.section(Some("Network")) {
+            if let Some(v) = net.get("player_name") { config.player_name = v.to_string(); }
+            if let Some(v) = net.get("session_name") { config.session_name = v.to_string(); }
+            if let Some(v) = net.get("net_port_base") { if let Ok(n) = v.parse() { config.net_port_base = n; } }
         }
 
         config.sanitize();
@@ -192,6 +229,15 @@ impl RecompConfig {
             ini.with_section(Some("Kernel")).set("save_dir", dir);
         }
 
+        ini.with_section(Some("Audio"))
+            .set("volume", self.audio_volume.to_string())
+            .set("mute", self.audio_mute.to_string());
+
+        ini.with_section(Some("Network"))
+            .set("player_name", &self.player_name)
+            .set("session_name", &self.session_name)
+            .set("net_port_base", self.net_port_base.to_string());
+
         ini.write_to_file(path).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -228,6 +274,11 @@ impl RecompConfig {
         if let Some(ref dir) = self.save_dir {
             map.insert("RECOMP_SAVE_DIR".to_string(), dir.clone());
         }
+        map.insert("RECOMP_AUDIO_VOLUME".to_string(), self.audio_volume.to_string());
+        map.insert("RECOMP_AUDIO_MUTE".to_string(), self.audio_mute.to_string());
+        map.insert("RECOMP_PLAYER_NAME".to_string(), self.player_name.clone());
+        map.insert("RECOMP_SESSION_NAME".to_string(), self.session_name.clone());
+        map.insert("RECOMP_NET_PORT_BASE".to_string(), self.net_port_base.to_string());
 
         map
     }

@@ -17,6 +17,33 @@ pub struct ServerInfo {
     pub is_lan: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerDirectoryResult {
+    pub servers: Vec<ServerInfo>,
+    pub master_online: bool,
+    pub status_message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BeaconJson {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    port: u16,
+    #[serde(default)]
+    map: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    players: u32,
+    #[serde(default)]
+    max_players: u32,
+    #[serde(default)]
+    password: bool,
+}
+
 pub fn build_lan_probe_packet() -> Vec<u8> {
     let mut packet = Vec::with_capacity(9);
     packet.extend_from_slice(b"SWBF");
@@ -44,6 +71,34 @@ pub fn parse_lan_response_packet(
     port: u16,
     ping_ms: u32,
 ) -> Option<ServerInfo> {
+    if data.starts_with(b"{") {
+        if let Ok(json) = serde_json::from_slice::<BeaconJson>(data) {
+            let effective_ip = if ip != "0.0.0.0" && !ip.is_empty() {
+                ip.to_string()
+            } else if !json.ip.is_empty() && json.ip != "0.0.0.0" {
+                json.ip
+            } else {
+                "127.0.0.1".to_string()
+            };
+            let effective_port = if json.port > 0 { json.port } else { port };
+            let id = format!("lan_{}_{}", effective_ip.replace('.', "_"), effective_port);
+            return Some(ServerInfo {
+                id,
+                name: if json.name.is_empty() { "SWBF2 System Link".to_string() } else { json.name },
+                ip: effective_ip,
+                port: effective_port,
+                map: if json.map.is_empty() { "Live Lobby".to_string() } else { json.map },
+                mode: if json.mode.is_empty() { "System Link".to_string() } else { json.mode },
+                players: json.players.max(1),
+                max_players: json.max_players.max(16),
+                ping_ms,
+                requires_password: json.password,
+                is_lan: true,
+            });
+        }
+        return None;
+    }
+
     if data.len() < 8 || &data[0..4] != b"SWBF" || data[4] != 0x02 {
         return None;
     }
@@ -88,7 +143,15 @@ pub async fn scan_lan_servers(timeout_ms: u64) -> Result<Vec<ServerInfo>, String
         .map_err(|e| format!("Failed to set broadcast: {}", e))?;
 
     let probe = build_lan_probe_packet();
-    let targets = ["255.255.255.255:3074", "255.255.255.255:3658"];
+    let targets = [
+        "255.255.255.255:3658",
+        "255.255.255.255:3074",
+        "255.255.255.255:1001",
+        "127.0.0.1:3658",
+        "127.0.0.1:4658",
+        "127.0.0.1:5658",
+        "127.0.0.1:6658",
+    ];
     let start_time = Instant::now();
 
     for target in &targets {
@@ -96,7 +159,7 @@ pub async fn scan_lan_servers(timeout_ms: u64) -> Result<Vec<ServerInfo>, String
     }
 
     let mut servers = Vec::new();
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; 2048];
     let deadline = Duration::from_millis(timeout_ms);
 
     while start_time.elapsed() < deadline {
@@ -121,87 +184,66 @@ pub async fn scan_lan_servers(timeout_ms: u64) -> Result<Vec<ServerInfo>, String
     Ok(servers)
 }
 
-pub async fn query_master_server(endpoint: &str) -> Result<Vec<ServerInfo>, String> {
-    let client = reqwest::Client::builder()
+pub async fn query_master_directory(endpoint: &str) -> ServerDirectoryResult {
+    let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return ServerDirectoryResult {
+                servers: Vec::new(),
+                master_online: false,
+                status_message: Some(format!("HTTP client error: {}", e)),
+            };
+        }
+    };
 
     match client.get(endpoint).send().await {
         Ok(res) => {
-            if res.status().is_success() {
+            let status = res.status();
+            if status.is_success() {
                 if let Ok(servers) = res.json::<Vec<ServerInfo>>().await {
-                    return Ok(servers);
+                    return ServerDirectoryResult {
+                        servers,
+                        master_online: true,
+                        status_message: None,
+                    };
                 }
             }
+            ServerDirectoryResult {
+                servers: Vec::new(),
+                master_online: false,
+                status_message: Some(format!("Directory endpoint returned HTTP {}. Use LAN Scan or Direct IP (127.0.0.1:1000).", status)),
+            }
         }
-        Err(_) => {
-            // Master server not reachable or offline; fall back to curated community server list
-        }
+        Err(_) => ServerDirectoryResult {
+            servers: Vec::new(),
+            master_online: false,
+            status_message: Some("Community master server unreachable/offline. Use LAN System Link Discovery, Host Match, or Direct IP.".to_string()),
+        },
     }
+}
 
-    // Default community active lobby list (ready for 1-click connect)
-    Ok(vec![
-        ServerInfo {
-            id: "swbf2_coruscant".to_string(),
-            name: "Coruscant Temple 24/7 [No-Force-Jump]".to_string(),
-            ip: "104.238.168.102".to_string(),
-            port: 3074,
-            map: "cor1g_con".to_string(),
-            mode: "Conquest".to_string(),
-            players: 28,
-            max_players: 64,
-            ping_ms: 32,
-            requires_password: false,
-            is_lan: false,
-        },
-        ServerInfo {
-            id: "swbf2_mos_eisley".to_string(),
-            name: "Mos Eisley Hero Assault [Low Latency]".to_string(),
-            ip: "142.250.190.46".to_string(),
-            port: 3074,
-            map: "tat2g_eli".to_string(),
-            mode: "Hero Assault".to_string(),
-            players: 32,
-            max_players: 32,
-            ping_ms: 18,
-            requires_password: false,
-            is_lan: false,
-        },
-        ServerInfo {
-            id: "swbf2_kashyyyk".to_string(),
-            name: "Kashyyyk Docks - Reinforcements 200%".to_string(),
-            ip: "172.67.140.21".to_string(),
-            port: 3074,
-            map: "kas2c_con".to_string(),
-            mode: "Conquest".to_string(),
-            players: 14,
-            max_players: 48,
-            ping_ms: 45,
-            requires_password: false,
-            is_lan: false,
-        },
-        ServerInfo {
-            id: "swbf2_space_yavin".to_string(),
-            name: "Space Yavin Fleet Battle".to_string(),
-            ip: "198.51.100.77".to_string(),
-            port: 3074,
-            map: "spa2g_1c".to_string(),
-            mode: "Space Assault".to_string(),
-            players: 8,
-            max_players: 32,
-            ping_ms: 55,
-            requires_password: false,
-            is_lan: false,
-        },
-    ])
+pub async fn query_master_server(endpoint: &str) -> Result<Vec<ServerInfo>, String> {
+    Ok(query_master_directory(endpoint).await.servers)
 }
 
 #[tauri::command]
-pub async fn get_servers(source: String) -> Result<Vec<ServerInfo>, String> {
+pub async fn get_servers(source: String) -> Result<ServerDirectoryResult, String> {
     if source == "lan" {
-        scan_lan_servers(1200).await
+        let servers = scan_lan_servers(1000).await?;
+        let msg = if servers.is_empty() {
+            Some("No active LAN or local SWBF2 Recomp lobbies detected on UDP 3658/4658/5658 or 1001.".to_string())
+        } else {
+            None
+        };
+        Ok(ServerDirectoryResult {
+            servers,
+            master_online: true,
+            status_message: msg,
+        })
     } else {
-        query_master_server("https://master.swbf2recomp.org/api/v1/servers").await
+        Ok(query_master_directory("https://master.swbf2recomp.org/api/v1/servers").await)
     }
 }

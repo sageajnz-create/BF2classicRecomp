@@ -1,7 +1,7 @@
 // SWBF2 Desktop Hub - Main Entry Point
 
 export interface TabController {
-  mount(container: HTMLElement): void;
+  mount(container: HTMLElement): void | Promise<void>;
   unmount?(): void;
 }
 
@@ -50,9 +50,18 @@ async function switchTab(tabKey: string) {
   });
 
   currentTabController?.unmount?.();
-  main.innerHTML = "";
+  const panel = document.createElement("div");
+  panel.className = "contents";
+  main.replaceChildren(panel);
   currentTabController = controller;
-  controller.mount(main);
+  try {
+    await controller.mount(panel);
+  } catch (error) {
+    if (!panel.isConnected) return;
+    console.error(`Could not open the ${tabKey} tab`, error);
+    panel.textContent = "Could not open this tab. Select it again to retry.";
+    panel.setAttribute("role", "alert");
+  }
 }
 
 window.addEventListener("DOMContentLoaded", () => {

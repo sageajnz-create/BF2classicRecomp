@@ -5,12 +5,26 @@ interface RecompConfig {
   res_scale: number;
   fullscreen: number;
   mouse_input: number;
+  audio_volume: number;
+  audio_mute: number;
+  player_name: string;
 }
 
 interface ModInfo {
   id: string;
   title: string;
   is_enabled: boolean;
+}
+
+interface RuntimeDiagnostics {
+  binary_path: string;
+  binary_exists: boolean;
+  ini_path: string;
+  game_dir: string;
+  game_files_ready: boolean;
+  running_instances: number;
+  kernel_log_tail: string;
+  stderr_log_tail: string;
 }
 
 let unlistenExit: (() => void) | null = null;
@@ -41,10 +55,13 @@ export default {
               Original Xbox binary lifted into modern native 64-bit Direct3D 11 runtime. Unlocked 60+ FPS, 1:1 raw PC mouse aim, and high-definition upscaling.
             </p>
 
-            <div class="flex items-center space-x-6">
+            <div class="flex items-center space-x-4">
               <button id="btn-launch-game" class="px-8 py-3.5 rounded-lg bg-recomp-accent hover:bg-recomp-accentHover text-slate-950 font-bold font-mono tracking-wider transition-all duration-200 transform hover:scale-[1.02] shadow-[0_0_20px_rgba(56,189,248,0.4)] flex items-center space-x-2">
                 <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
                 <span>LAUNCH GAME</span>
+              </button>
+              <button id="btn-launch-windowed" class="px-4 py-3.5 rounded-lg bg-recomp-dark/80 hover:bg-recomp-border/70 border border-recomp-border text-xs font-mono font-bold text-slate-200 transition">
+                WINDOWED
               </button>
               <div id="play-status-pill" class="flex items-center space-x-2 text-xs font-mono text-emerald-400">
                 <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -55,21 +72,45 @@ export default {
         </div>
 
         <!-- Telemetry Cards -->
-        <div class="grid grid-cols-3 gap-4 my-6">
+        <div class="grid grid-cols-3 gap-4 my-5">
           <div class="bg-recomp-panel border border-recomp-border rounded-lg p-4">
             <span class="text-xs font-mono text-recomp-textMuted uppercase tracking-wider">Display Target</span>
             <div id="card-resolution" class="text-lg font-bold font-mono text-white mt-1">1280x960 (2x HD)</div>
             <span id="card-aspect" class="text-[11px] font-mono text-recomp-accent">Aspect: 16:9 Widescreen</span>
           </div>
           <div class="bg-recomp-panel border border-recomp-border rounded-lg p-4">
-            <span class="text-xs font-mono text-recomp-textMuted uppercase tracking-wider">Controls Engine</span>
+            <span class="text-xs font-mono text-recomp-textMuted uppercase tracking-wider">Audio & Controls</span>
             <div id="card-controls" class="text-lg font-bold font-mono text-white mt-1">1:1 Raw Mouse Aim</div>
-            <span class="text-[11px] font-mono text-emerald-400">Low-Latency Hook Active</span>
+            <span id="card-audio-profile" class="text-[11px] font-mono text-emerald-400">Volume: 100% | Trooper</span>
           </div>
           <div class="bg-recomp-panel border border-recomp-border rounded-lg p-4">
             <span class="text-xs font-mono text-recomp-textMuted uppercase tracking-wider">Active Addons</span>
             <div id="card-mods" class="text-lg font-bold font-mono text-white mt-1">Loading...</div>
-            <span class="text-[11px] font-mono text-recomp-textMuted">Custom Map Staging</span>
+            <span class="text-[11px] font-mono text-recomp-textMuted">T:\$C DLC & Mod Staging</span>
+          </div>
+        </div>
+
+        <!-- Runtime Diagnostics & Live Logs -->
+        <div class="bg-recomp-panel border border-recomp-border rounded-lg p-4 mb-4">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center space-x-3 text-xs font-mono">
+              <span class="text-recomp-accent font-bold uppercase tracking-wider">Runtime Diagnostics</span>
+              <span id="diag-summary" class="text-recomp-textMuted">Inspecting workspace...</span>
+            </div>
+            <div class="flex items-center space-x-2">
+              <button id="btn-refresh-diag" class="px-2.5 py-1 rounded bg-recomp-dark border border-recomp-border hover:border-recomp-accent text-[10px] font-mono text-slate-300">REFRESH LOGS</button>
+              <button id="btn-toggle-diag" class="px-2.5 py-1 rounded bg-recomp-dark border border-recomp-border hover:border-recomp-accent text-[10px] font-mono text-recomp-accent">SHOW LOGS</button>
+            </div>
+          </div>
+          <div id="diag-drawer" class="hidden mt-3 grid grid-cols-2 gap-3 text-[10px] font-mono">
+            <div>
+              <div class="text-recomp-textMuted mb-1">STDERR / ENGINE TRACE</div>
+              <pre id="diag-stderr" class="bg-black/50 border border-recomp-border/60 rounded p-2 text-slate-300 max-h-28 overflow-auto whitespace-pre-wrap"></pre>
+            </div>
+            <div>
+              <div class="text-recomp-textMuted mb-1">XBOX KERNEL LOG</div>
+              <pre id="diag-kernel" class="bg-black/50 border border-recomp-border/60 rounded p-2 text-slate-300 max-h-28 overflow-auto whitespace-pre-wrap"></pre>
+            </div>
           </div>
         </div>
 
@@ -92,33 +133,65 @@ export default {
         3: "1920x1440 (3x QHD)",
         4: "2560x1920 (4x 4K)",
       };
-      const resElem = document.getElementById("card-resolution");
+      const resElem = container.querySelector<HTMLElement>("#card-resolution");
       if (resElem) resElem.innerText = resLabels[cfg.res_scale] || "1280x960 (2x HD)";
 
-      const aspectElem = document.getElementById("card-aspect");
+      const aspectElem = container.querySelector<HTMLElement>("#card-aspect");
       if (aspectElem) aspectElem.innerText = `Aspect: ${cfg.aspect} (${cfg.fullscreen ? "Fullscreen" : "Windowed"})`;
 
-      const footerRes = document.getElementById("footer-res-summary");
+      const footerRes = container.isConnected ? document.getElementById("footer-res-summary") : null;
       if (footerRes) footerRes.innerText = `INTERNAL: ${resLabels[cfg.res_scale] || "2x HD"} | ASPECT: ${cfg.aspect}`;
+
+      const audioElem = container.querySelector<HTMLElement>("#card-audio-profile");
+      if (audioElem) {
+        const audioTxt = cfg.audio_mute ? "MUTED" : `${cfg.audio_volume ?? 100}% Vol`;
+        audioElem.innerText = `Audio: ${audioTxt} | Callsign: ${cfg.player_name || "Trooper"}`;
+      }
     } catch (e) {
       console.warn("Failed to load config for play tab:", e);
     }
 
+    async function refreshDiagnostics() {
+      try {
+        const diag = await invoke<RuntimeDiagnostics>("get_runtime_diagnostics");
+        const sum = container.querySelector<HTMLElement>("#diag-summary");
+        if (sum) {
+          sum.innerText = `Binary: ${diag.binary_exists ? "READY" : "MISSING"} | Disc Assets: ${diag.game_files_ready ? "READY" : "MISSING"} | Active: ${diag.running_instances}`;
+          sum.className = diag.binary_exists && diag.game_files_ready ? "text-emerald-400" : "text-amber-400";
+        }
+        const stderrEl = container.querySelector<HTMLElement>("#diag-stderr");
+        if (stderrEl) stderrEl.innerText = diag.stderr_log_tail || "(no stderr.txt yet)";
+        const kernEl = container.querySelector<HTMLElement>("#diag-kernel");
+        if (kernEl) kernEl.innerText = diag.kernel_log_tail || "(no xbox_kernel.log yet)";
+      } catch {
+        // ignore in web-only static host
+      }
+    }
+    void refreshDiagnostics();
+
+    container.querySelector<HTMLElement>("#btn-refresh-diag")?.addEventListener("click", refreshDiagnostics);
+    container.querySelector<HTMLElement>("#btn-toggle-diag")?.addEventListener("click", (e) => {
+      const drawer = container.querySelector<HTMLElement>("#diag-drawer");
+      const btn = e.currentTarget as HTMLElement;
+      if (drawer) {
+        const hidden = drawer.classList.toggle("hidden");
+        btn.innerText = hidden ? "SHOW LOGS" : "HIDE LOGS";
+      }
+    });
+
     try {
       const mods = await invoke<ModInfo[]>("list_mods");
       const activeCount = mods.filter((m) => m.is_enabled).length;
-      const modsElem = document.getElementById("card-mods");
+      const modsElem = container.querySelector<HTMLElement>("#card-mods");
       if (modsElem) modsElem.innerText = `${activeCount} Enabled / ${mods.length} Total`;
     } catch {
-      const modsElem = document.getElementById("card-mods");
+      const modsElem = container.querySelector<HTMLElement>("#card-mods");
       if (modsElem) modsElem.innerText = "0 Installed";
     }
 
-    // Launch button handler
-    const launchBtn = document.getElementById("btn-launch-game");
-    launchBtn?.addEventListener("click", async () => {
-      const statusPill = document.getElementById("play-status-pill");
-      const crashAlert = document.getElementById("crash-alert");
+    async function triggerLaunch(fullscreenOverride?: boolean) {
+      const statusPill = container.querySelector<HTMLElement>("#play-status-pill");
+      const crashAlert = container.querySelector<HTMLElement>("#crash-alert");
       if (crashAlert) crashAlert.className = "hidden";
 
       try {
@@ -128,10 +201,11 @@ export default {
             <span class="text-recomp-accent">STATUS: RUNNING</span>
           `;
         }
-        const res = await invoke<LaunchResult>("launch_game", { options: {} });
+        const options = typeof fullscreenOverride === "boolean" ? { fullscreen_override: fullscreenOverride } : {};
+        const res = await invoke<LaunchResult>("launch_game", { options });
         if (res?.mode === "web-preview") {
-          const crashAlert = document.getElementById("crash-alert");
-          const crashLogText = document.getElementById("crash-log-text");
+          const crashAlert = container.querySelector<HTMLElement>("#crash-alert");
+          const crashLogText = container.querySelector<HTMLElement>("#crash-log-text");
           if (crashAlert && crashLogText) {
             crashAlert.className = "bg-recomp-panel border border-recomp-accent/40 rounded-lg p-4 text-xs font-mono text-recomp-textLight";
             const headerSpan = crashAlert.querySelector("span");
@@ -154,18 +228,22 @@ export default {
             <span class="text-recomp-imperial">ERROR</span>
           `;
         }
-        const crashAlert = document.getElementById("crash-alert");
-        const crashLogText = document.getElementById("crash-log-text");
+        const crashAlert = container.querySelector<HTMLElement>("#crash-alert");
+        const crashLogText = container.querySelector<HTMLElement>("#crash-log-text");
         if (crashAlert && crashLogText) {
           crashAlert.className = "bg-red-950/40 border border-red-500/40 rounded-lg p-4 text-xs font-mono text-red-200";
           crashLogText.innerText = "Launch Failed: " + (err?.message || err?.toString() || "Unknown error");
         }
       }
-    });
+    }
+
+    container.querySelector<HTMLElement>("#btn-launch-game")?.addEventListener("click", () => triggerLaunch());
+    container.querySelector<HTMLElement>("#btn-launch-windowed")?.addEventListener("click", () => triggerLaunch(false));
 
     // Listen for game exit event
-    unlistenExit = await listen<any>("game-exit", (event) => {
-      const statusPill = document.getElementById("play-status-pill");
+    if (!container.isConnected) return;
+    const unsubscribe = await listen<any>("game-exit", (event) => {
+      const statusPill = container.querySelector<HTMLElement>("#play-status-pill");
       if (statusPill) {
         statusPill.innerHTML = `
           <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
@@ -174,13 +252,15 @@ export default {
       }
 
       if (event.payload?.exit_code !== 0 && event.payload?.crash_log) {
-        const crashAlert = document.getElementById("crash-alert");
-        const crashLogText = document.getElementById("crash-log-text");
+        const crashAlert = container.querySelector<HTMLElement>("#crash-alert");
+        const crashLogText = container.querySelector<HTMLElement>("#crash-log-text");
         if (crashAlert && crashLogText) {
           crashAlert.className = "bg-red-950/40 border border-red-500/40 rounded-lg p-4 text-xs font-mono text-red-200";
           crashLogText.innerText = event.payload.crash_log;
         }
       }
     });
+    if (container.isConnected) unlistenExit = unsubscribe;
+    else unsubscribe();
   },
 };

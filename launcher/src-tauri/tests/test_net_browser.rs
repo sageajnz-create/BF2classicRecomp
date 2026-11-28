@@ -38,6 +38,21 @@ fn test_parse_valid_lan_response() {
 }
 
 #[test]
+fn test_parse_xnet_hle_json_beacon() {
+    let json_payload = br#"{"v":1,"name":"Mustafar Host","ip":"192.168.1.50","port":1000,"map":"Live Lobby","mode":"System Link","players":2,"max_players":16,"password":false,"qos_len":8}"#;
+    let info = parse_lan_response_packet(json_payload, "127.0.0.1", 3658, 4)
+        .expect("Should parse XNet HLE JSON beacon");
+
+    assert_eq!(info.name, "Mustafar Host");
+    assert_eq!(info.ip, "127.0.0.1");
+    assert_eq!(info.port, 1000);
+    assert_eq!(info.players, 2);
+    assert_eq!(info.max_players, 16);
+    assert_eq!(info.ping_ms, 4);
+    assert!(info.is_lan);
+}
+
+#[test]
 fn test_reject_corrupt_lan_packet() {
     let invalid = b"INVALID_PACKET_HEADER";
     let res = parse_lan_response_packet(invalid, "192.168.1.10", 3074, 10);

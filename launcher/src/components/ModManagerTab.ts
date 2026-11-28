@@ -1,3 +1,4 @@
+import { escapeHtml } from "../escapeHtml.ts";
 import { invoke } from "../tauriBridge.ts";
 
 interface ModInfo {
@@ -55,12 +56,16 @@ export default {
       </div>
     `;
 
+    let scanRequest = 0;
+
     async function loadMods() {
-      const body = document.getElementById("mods-list-body");
+      const body = container.querySelector<HTMLElement>("#mods-list-body");
       if (!body) return;
 
+      const request = ++scanRequest;
       try {
         const mods = await invoke<ModInfo[]>("list_mods");
+        if (request !== scanRequest || !container.isConnected) return;
         if (mods.length === 0) {
           body.innerHTML = `
             <div class="p-8 text-center text-recomp-textMuted font-mono">
@@ -80,10 +85,10 @@ export default {
 
             return `
               <div class="grid grid-cols-12 px-4 py-3 items-center hover:bg-slate-800/40 transition">
-                <div class="col-span-2 font-bold text-white tracking-wider">${m.id}</div>
+                <div class="col-span-2 font-bold text-white tracking-wider">${escapeHtml(m.id)}</div>
                 <div class="col-span-5">
-                  <div class="text-white font-semibold">${m.title}</div>
-                  <div class="text-[11px] text-recomp-textMuted truncate">${m.description}</div>
+                  <div class="text-white font-semibold">${escapeHtml(m.title)}</div>
+                  <div class="text-[11px] text-recomp-textMuted truncate">${escapeHtml(m.description)}</div>
                 </div>
                 <div class="col-span-2">${formatPill}</div>
                 <div class="col-span-1 text-center text-recomp-textMuted">${sizeMb} MB</div>
@@ -91,7 +96,7 @@ export default {
                   <span class="text-[10px] font-semibold ${m.is_enabled ? "text-recomp-accent" : "text-slate-500"}">
                     ${m.is_enabled ? "ACTIVE" : "DISABLED"}
                   </span>
-                  <button data-mod="${m.id}" data-enabled="${m.is_enabled}" class="btn-toggle-mod px-3 py-1 rounded text-[10px] font-bold tracking-wider transition ${
+                  <button data-mod="${escapeHtml(m.id)}" data-enabled="${Boolean(m.is_enabled)}" class="btn-toggle-mod px-3 py-1 rounded text-[10px] font-bold tracking-wider transition ${
                     m.is_enabled
                       ? "bg-recomp-border/60 hover:bg-recomp-border text-slate-300"
                       : "bg-recomp-accent hover:bg-recomp-accentHover text-slate-950"
@@ -105,7 +110,7 @@ export default {
           .join("");
 
         // Bind toggle buttons
-        document.querySelectorAll(".btn-toggle-mod").forEach((btn) => {
+        body.querySelectorAll(".btn-toggle-mod").forEach((btn) => {
           btn.addEventListener("click", async (e) => {
             const target = e.currentTarget as HTMLElement;
             const modId = target.dataset.mod;
@@ -115,7 +120,7 @@ export default {
                 await invoke("toggle_mod_state", { modId, enable: !isCurrentlyEnabled });
                 await loadMods();
               } catch (err: any) {
-                const notice = document.getElementById("mod-status-notice");
+                const notice = container.querySelector<HTMLElement>("#mod-status-notice");
                 if (notice) {
                   notice.className = "mb-3 rounded border border-red-500/40 bg-red-950/40 px-4 py-2 text-xs font-mono text-red-300";
                   notice.innerText = "Failed to toggle mod: " + (err?.message || err?.toString());
@@ -125,12 +130,13 @@ export default {
           });
         });
       } catch (err: any) {
-        body.innerHTML = `<div class="p-8 text-center text-recomp-imperial font-mono">Failed to scan mods: ${err?.toString()}</div>`;
+        if (request !== scanRequest || !container.isConnected) return;
+        body.innerHTML = `<div class="p-8 text-center text-recomp-imperial font-mono">Failed to scan mods: ${escapeHtml(err?.toString())}</div>`;
       }
     }
 
     async function handleZipUpload(file: File) {
-      const notice = document.getElementById("mod-status-notice");
+      const notice = container.querySelector<HTMLElement>("#mod-status-notice");
       if (!file.name.toLowerCase().endsWith(".zip")) {
         if (notice) {
           notice.className = "mb-3 rounded border border-red-500/40 bg-red-950/40 px-4 py-2 text-xs font-mono text-red-300";
@@ -169,13 +175,13 @@ export default {
     }
 
     // Refresh button
-    document.getElementById("btn-refresh-mods")?.addEventListener("click", () => {
+    container.querySelector<HTMLElement>("#btn-refresh-mods")?.addEventListener("click", () => {
       loadMods();
     });
 
     // Drop zone click triggers file input & supports drag-and-drop
-    const dropZone = document.getElementById("mod-drop-zone");
-    const fileInput = document.getElementById("mod-file-input") as HTMLInputElement;
+    const dropZone = container.querySelector<HTMLElement>("#mod-drop-zone");
+    const fileInput = container.querySelector<HTMLElement>("#mod-file-input") as HTMLInputElement;
 
     dropZone?.addEventListener("click", () => {
       fileInput?.click();

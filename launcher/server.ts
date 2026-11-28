@@ -37,6 +37,11 @@ export interface RecompConfig {
   deadzone: number;
   dispatch_gate: number;
   save_dir?: string;
+  audio_volume: number;
+  audio_mute: number;
+  player_name: string;
+  session_name: string;
+  net_port_base: number;
 }
 
 interface ModInfo {
@@ -89,6 +94,11 @@ function defaultConfig(): RecompConfig {
     mouse_invert_y: 0,
     deadzone: 0.18,
     dispatch_gate: 1,
+    audio_volume: 100,
+    audio_mute: 0,
+    player_name: "Trooper",
+    session_name: "SWBF2 Recomp Match",
+    net_port_base: 0,
   };
 }
 
@@ -123,6 +133,11 @@ function sanitizeConfig(cfg: RecompConfig): RecompConfig {
   c.mouse_acc = clamp(Number(c.mouse_acc), 1.0, 3.0);
   c.mouse_invert_y = Number(c.mouse_invert_y) > 0 ? 1 : 0;
   c.dispatch_gate = Number(c.dispatch_gate) > 0 ? 1 : 0;
+  c.audio_volume = Math.round(clamp(Number(c.audio_volume), 0, 100));
+  c.audio_mute = Number(c.audio_mute) > 0 ? 1 : 0;
+  c.net_port_base = Math.round(clamp(Number(c.net_port_base), 0, 30000));
+  c.player_name = String(c.player_name || "Trooper").trim() || "Trooper";
+  c.session_name = String(c.session_name || "SWBF2 Recomp Match").trim() || "SWBF2 Recomp Match";
   return c;
 }
 
@@ -179,6 +194,21 @@ function loadConfigFromIni(iniPath: string): RecompConfig {
       } else if (key === "save_dir") {
         config.save_dir = val;
       }
+    } else if (currentSection === "Audio") {
+      if (key === "volume" || key === "audio_volume") {
+        const n = Number(val);
+        if (!Number.isNaN(n)) config.audio_volume = n;
+      } else if (key === "mute" || key === "audio_mute") {
+        const n = Number(val);
+        if (!Number.isNaN(n)) config.audio_mute = n;
+      }
+    } else if (currentSection === "Network") {
+      if (key === "player_name") config.player_name = val;
+      else if (key === "session_name") config.session_name = val;
+      else if (key === "net_port_base") {
+        const n = Number(val);
+        if (!Number.isNaN(n)) config.net_port_base = n;
+      }
     }
   }
 
@@ -219,6 +249,15 @@ function saveConfigToIni(iniPath: string, rawConfig: RecompConfig): RecompConfig
       dispatch_gate: String(cfg.dispatch_gate),
       ...(cfg.save_dir ? { save_dir: cfg.save_dir } : {}),
     },
+    Audio: {
+      volume: String(cfg.audio_volume),
+      mute: String(cfg.audio_mute),
+    },
+    Network: {
+      player_name: cfg.player_name,
+      session_name: cfg.session_name,
+      net_port_base: String(cfg.net_port_base),
+    },
   };
 
   if (!fs.existsSync(iniPath)) {
@@ -235,10 +274,13 @@ function saveConfigToIni(iniPath: string, rawConfig: RecompConfig): RecompConfig
   }
 
   const lines = fs.readFileSync(iniPath, "utf-8").split(/\r?\n/);
+  const seenSections = new Set<string>();
   const seen: Record<string, Set<string>> = {
     Graphics: new Set(),
     Controls: new Set(),
     Kernel: new Set(),
+    Audio: new Set(),
+    Network: new Set(),
   };
 
   let currentSection = "";
@@ -247,7 +289,6 @@ function saveConfigToIni(iniPath: string, rawConfig: RecompConfig): RecompConfig
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      // Flush any missing keys from previous section
       if (currentSection && updates[currentSection]) {
         for (const [k, v] of Object.entries(updates[currentSection])) {
           if (!seen[currentSection]?.has(k)) {
@@ -257,6 +298,7 @@ function saveConfigToIni(iniPath: string, rawConfig: RecompConfig): RecompConfig
         }
       }
       currentSection = trimmed.slice(1, -1).trim();
+      seenSections.add(currentSection);
       outputLines.push(rawLine);
       continue;
     }
@@ -285,6 +327,15 @@ function saveConfigToIni(iniPath: string, rawConfig: RecompConfig): RecompConfig
   if (currentSection && updates[currentSection]) {
     for (const [k, v] of Object.entries(updates[currentSection])) {
       if (!seen[currentSection]?.has(k)) {
+        outputLines.push(`${k}=${v}`);
+      }
+    }
+  }
+
+  for (const [sec, kv] of Object.entries(updates)) {
+    if (!seenSections.has(sec)) {
+      outputLines.push("", `[${sec}]`);
+      for (const [k, v] of Object.entries(kv)) {
         outputLines.push(`${k}=${v}`);
       }
     }
@@ -321,6 +372,11 @@ function configToEnvMap(cfg: RecompConfig): Record<string, string> {
     RECOMP_MKB_DZ: cfg.deadzone.toFixed(2),
     RECOMP_MKB_DEADZONE: cfg.deadzone.toFixed(2),
     RECOMP_DISPATCH_GATE: String(cfg.dispatch_gate),
+    RECOMP_AUDIO_VOLUME: String(cfg.audio_volume),
+    RECOMP_AUDIO_MUTE: String(cfg.audio_mute),
+    RECOMP_PLAYER_NAME: cfg.player_name,
+    RECOMP_SESSION_NAME: cfg.session_name,
+    RECOMP_NET_PORT_BASE: String(cfg.net_port_base),
   };
   if (cfg.save_dir) {
     env.RECOMP_SAVE_DIR = cfg.save_dir;
@@ -591,11 +647,13 @@ function extractZipBuffer(zipBuf: Buffer, targetAddonDir: string, archiveStem: s
 
 function findGameBinary(): string | null {
   const candidates = [
-    path.resolve(__dirname, "swbf2_recomp"),
     path.resolve(__dirname, "swbf2_recomp.exe"),
-    path.resolve(__dirname, "../bf2_recomp/game_files/swbf2_recomp"),
+    path.resolve(__dirname, "swbf2_recomp"),
     path.resolve(__dirname, "../bf2_recomp/game_files/swbf2_recomp.exe"),
+    path.resolve(__dirname, "../bf2_recomp/game_files/swbf2_recomp"),
     path.resolve(__dirname, "../bf2_recomp/build/Release/swbf2_recomp.exe"),
+    path.resolve(__dirname, "../bf2_recomp/build/swbf2_recomp"),
+    path.resolve(__dirname, "../out/build-linux/swbf2_recomp"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -603,62 +661,33 @@ function findGameBinary(): string | null {
   return null;
 }
 
-const CURATED_COMMUNITY_SERVERS: ServerInfo[] = [
-  {
-    id: "swbf2_coruscant",
-    name: "Coruscant Temple 24/7 [No-Force-Jump]",
-    ip: "104.238.168.102",
-    port: 3074,
-    map: "cor1g_con",
-    mode: "Conquest",
-    players: 28,
-    max_players: 64,
-    ping_ms: 32,
-    requires_password: false,
-    is_lan: false,
-  },
-  {
-    id: "swbf2_mos_eisley",
-    name: "Mos Eisley Hero Assault [Low Latency]",
-    ip: "142.250.190.46",
-    port: 3074,
-    map: "tat2g_eli",
-    mode: "Hero Assault",
-    players: 32,
-    max_players: 32,
-    ping_ms: 18,
-    requires_password: false,
-    is_lan: false,
-  },
-  {
-    id: "swbf2_kashyyyk",
-    name: "Kashyyyk Docks - Reinforcements 200%",
-    ip: "172.67.140.21",
-    port: 3074,
-    map: "kas2c_con",
-    mode: "Conquest",
-    players: 14,
-    max_players: 48,
-    ping_ms: 45,
-    requires_password: false,
-    is_lan: false,
-  },
-  {
-    id: "swbf2_space_yavin",
-    name: "Space Yavin Fleet Battle",
-    ip: "198.51.100.77",
-    port: 3074,
-    map: "spa2g_1c",
-    mode: "Space Assault",
-    players: 8,
-    max_players: 32,
-    ping_ms: 55,
-    requires_password: false,
-    is_lan: false,
-  },
-];
+function readTail(filePath: string, maxLines = 40): string {
+  const maxTailBytes = 64 * 1024;
+  try {
+    const file = fs.openSync(filePath, "r");
+    try {
+      const end = fs.fstatSync(file).size;
+      const length = Math.min(end, maxTailBytes);
+      const buffer = Buffer.alloc(length);
+      const read = fs.readSync(file, buffer, 0, length, end - length);
+      const lines = buffer.toString("utf-8", 0, read).split(/\r?\n/);
+      if (lines[lines.length - 1] === "") lines.pop();
+      return lines.slice(-maxLines).join("\n");
+    } finally {
+      fs.closeSync(file);
+    }
+  } catch {
+    return "";
+  }
+}
 
-async function scanLanServers(timeoutMs = 800): Promise<ServerInfo[]> {
+interface ServerDirectoryResult {
+  servers: ServerInfo[];
+  master_online: boolean;
+  status_message: string | null;
+}
+
+async function scanLanServers(timeoutMs = 900): Promise<ServerInfo[]> {
   return new Promise((resolve) => {
     const servers: ServerInfo[] = [];
     let socket: dgram.Socket;
@@ -690,6 +719,42 @@ async function scanLanServers(timeoutMs = 800): Promise<ServerInfo[]> {
     });
 
     socket.on("message", (msg, rinfo) => {
+      if (msg.length > 0 && msg[0] === 0x7b) {
+        try {
+          const parsed = JSON.parse(msg.toString("utf-8")) as {
+            name?: string;
+            ip?: string;
+            port?: number;
+            map?: string;
+            mode?: string;
+            players?: number;
+            max_players?: number;
+            password?: boolean;
+          };
+          const ip = rinfo.address && rinfo.address !== "0.0.0.0" ? rinfo.address : parsed.ip || "127.0.0.1";
+          const port = parsed.port && parsed.port > 0 ? parsed.port : rinfo.port;
+          const id = `lan_${ip.replace(/\./g, "_")}_${port}`;
+          if (!servers.some((s) => s.id === id)) {
+            servers.push({
+              id,
+              name: parsed.name || "SWBF2 System Link",
+              ip,
+              port,
+              map: parsed.map || "Live Lobby",
+              mode: parsed.mode || "System Link",
+              players: Math.max(1, Number(parsed.players || 1)),
+              max_players: Math.max(16, Number(parsed.max_players || 16)),
+              ping_ms: Math.max(1, Date.now() - start),
+              requires_password: Boolean(parsed.password),
+              is_lan: true,
+            });
+          }
+        } catch {
+          // ignore invalid JSON packet
+        }
+        return;
+      }
+
       if (msg.length >= 8 && msg.subarray(0, 4).toString("ascii") === "SWBF" && msg[4] === 0x02) {
         let cursor = 5;
         const readStr = () => {
@@ -715,7 +780,7 @@ async function scanLanServers(timeoutMs = 800): Promise<ServerInfo[]> {
               mode,
               players: msg[cursor],
               max_players: msg[cursor + 1],
-              ping_ms: Date.now() - start,
+              ping_ms: Math.max(1, Date.now() - start),
               requires_password: msg[cursor + 2] !== 0,
               is_lan: true,
             });
@@ -728,8 +793,18 @@ async function scanLanServers(timeoutMs = 800): Promise<ServerInfo[]> {
       try {
         socket.setBroadcast(true);
         const probe = Buffer.from([0x53, 0x57, 0x42, 0x46, 0x4c, 0x53, 0x00, 0x02, 0x01]);
-        socket.send(probe, 3074, "255.255.255.255");
-        socket.send(probe, 3658, "255.255.255.255");
+        const targets: Array<[number, string]> = [
+          [3658, "255.255.255.255"],
+          [3074, "255.255.255.255"],
+          [1001, "255.255.255.255"],
+          [3658, "127.0.0.1"],
+          [4658, "127.0.0.1"],
+          [5658, "127.0.0.1"],
+          [6658, "127.0.0.1"],
+        ];
+        for (const [port, host] of targets) {
+          socket.send(probe, port, host);
+        }
       } catch {
         // broadcast may be disabled in container
       }
@@ -737,7 +812,7 @@ async function scanLanServers(timeoutMs = 800): Promise<ServerInfo[]> {
   });
 }
 
-let isGameRunning = false;
+let activeInstances = 0;
 
 async function startServer() {
   const app = express();
@@ -821,10 +896,17 @@ async function startServer() {
   });
 
   app.get("/api/servers", async (req, res) => {
-    const source = String(req.query.source || "internet");
+    const source = String(req.query.source || "lan");
     if (source === "lan") {
-      const lanServers = await scanLanServers(700);
-      res.json(lanServers);
+      const lanServers = await scanLanServers(900);
+      const out: ServerDirectoryResult = {
+        servers: lanServers,
+        master_online: true,
+        status_message: lanServers.length
+          ? null
+          : "No active LAN or local SWBF2 Recomp lobbies detected on UDP 3658/4658/5658 or 1001.",
+      };
+      res.json(out);
       return;
     }
 
@@ -838,34 +920,64 @@ async function startServer() {
       if (response.ok) {
         const data = (await response.json()) as ServerInfo[];
         if (Array.isArray(data)) {
-          res.json(data);
+          res.json({ servers: data, master_online: true, status_message: null } satisfies ServerDirectoryResult);
           return;
         }
       }
     } catch {
-      // Master server unreachable; fall back to curated community server list
+      // Master server unreachable
     }
-    res.json(CURATED_COMMUNITY_SERVERS);
+    res.json({
+      servers: [],
+      master_online: false,
+      status_message: "Community master server unreachable/offline. Use LAN System Link Discovery, Host Match, or Direct IP.",
+    } satisfies ServerDirectoryResult);
+  });
+
+  app.get("/api/diagnostics", (_req, res) => {
+    const bin = findGameBinary();
+    const iniPath = locateIniPath();
+    const gameDir = locateGameDir();
+    const logDir = bin ? path.dirname(bin) : gameDir;
+    const ready = fs.statSync(path.join(gameDir, "default.xbe"), { throwIfNoEntry: false })?.isFile()
+      && ["Data", "media"].every((name) =>
+        fs.statSync(path.join(gameDir, name), { throwIfNoEntry: false })?.isDirectory());
+    res.json({
+      binary_path: bin || "bf2_recomp/game_files/swbf2_recomp.exe",
+      binary_exists: Boolean(bin && fs.existsSync(bin)),
+      ini_path: iniPath,
+      game_dir: gameDir,
+      game_files_ready: Boolean(ready),
+      running_instances: activeInstances,
+      kernel_log_tail: readTail(path.join(logDir, "xbox_kernel.log"), 40),
+      stderr_log_tail: readTail(path.join(logDir, "stderr.txt"), 40),
+    });
   });
 
   app.get("/api/game-status", (_req, res) => {
-    res.json({ running: isGameRunning });
+    res.json({ running: activeInstances > 0, activeInstances });
   });
 
   app.post("/api/launch", (req, res) => {
-    if (isGameRunning) {
-      res.status(409).json({
-        error: "A game instance is already running. Please close it before launching again.",
-      });
-      return;
-    }
-
     const options = (req.body?.options || {}) as {
       connect_ip?: string;
       connect_port?: number;
       active_mod?: string;
       fullscreen_override?: boolean;
+      player_name?: string;
+      session_name?: string;
+      net_port_base?: number;
+      save_dir?: string;
+      allow_multi_instance?: boolean;
     };
+
+    const allowMulti = Boolean(options.allow_multi_instance) || (options.net_port_base ?? 0) > 0;
+    if (activeInstances > 0 && !allowMulti) {
+      res.status(409).json({
+        error: "A game instance is already running. Use 'Launch 2nd Client' with a port offset or close the active game first.",
+      });
+      return;
+    }
 
     const iniPath = locateIniPath();
     const cfg = loadConfigFromIni(iniPath);
@@ -873,7 +985,7 @@ async function startServer() {
     const args: string[] = [];
 
     if (options.connect_ip) {
-      const port = options.connect_port ?? 3074;
+      const port = options.connect_port ?? 1000;
       args.push("-connect", `${options.connect_ip}:${port}`);
       envs.RECOMP_CONNECT_IP = options.connect_ip;
       envs.RECOMP_CONNECT_PORT = String(port);
@@ -894,6 +1006,25 @@ async function startServer() {
       envs.RECOMP_ACTIVE_MOD = options.active_mod;
     }
 
+    if (options.player_name && options.player_name.trim()) {
+      args.push("-name", options.player_name.trim());
+      envs.RECOMP_PLAYER_NAME = options.player_name.trim();
+    }
+
+    if (options.session_name && options.session_name.trim()) {
+      envs.RECOMP_SESSION_NAME = options.session_name.trim();
+    }
+
+    if (typeof options.net_port_base === "number" && Number.isFinite(options.net_port_base)) {
+      args.push("-net_port", String(options.net_port_base));
+      envs.RECOMP_NET_PORT_BASE = String(options.net_port_base);
+    }
+
+    if (options.save_dir && options.save_dir.trim()) {
+      args.push("-save_dir", options.save_dir.trim());
+      envs.RECOMP_SAVE_DIR = options.save_dir.trim();
+    }
+
     const binaryPath = findGameBinary();
     if (!binaryPath) {
       res.json({
@@ -902,31 +1033,43 @@ async function startServer() {
         args,
         envs,
         message:
-          "Web preview mode: native Windows binary (swbf2_recomp.exe) is not present in this Linux container. Launch configuration and RECOMP_* environment variables were generated from bf2_recomp.ini.",
+          "Web preview mode: native game binary not found on host. Launch configuration and RECOMP_* environment variables were generated from bf2_recomp.ini.",
       });
       return;
     }
 
-    isGameRunning = true;
-    const child = spawn(binaryPath, args, {
-      cwd: path.dirname(binaryPath),
-      env: { ...process.env, ...envs },
-    });
+    const workingDir = path.dirname(binaryPath);
+    const logSuffix = options.net_port_base && options.net_port_base > 0 ? `_${options.net_port_base}` : "";
+    function openLog(name: string): number | undefined {
+      try {
+        return fs.openSync(path.join(workingDir, `${name}${logSuffix}.txt`), "w");
+      } catch {
+        return undefined;
+      }
+    }
 
-    child.on("close", () => {
-      isGameRunning = false;
-    });
-
-    child.on("error", () => {
-      isGameRunning = false;
-    });
-
-    res.json({
-      mode: "native",
-      pid: child.pid,
-      binary: binaryPath,
-      args,
-    });
+    const stdout = openLog("stdout");
+    const stderr = openLog("stderr");
+    try {
+      const child = spawn(binaryPath, args, {
+        cwd: workingDir,
+        env: { ...process.env, ...envs },
+        stdio: ["ignore", stdout ?? "ignore", stderr ?? "ignore"],
+      });
+      activeInstances++;
+      child.once("close", () => { activeInstances--; });
+      child.once("error", (error) => {
+        if (!res.headersSent) res.status(500).json({ error: `Failed to launch the game: ${error.message}` });
+      });
+      child.once("spawn", () => {
+        res.json({ mode: "native", pid: child.pid, binary: binaryPath, args });
+      });
+    } catch (error) {
+      res.status(500).json({ error: `Failed to launch the game: ${String(error)}` });
+    } finally {
+      if (stdout !== undefined) fs.closeSync(stdout);
+      if (stderr !== undefined) fs.closeSync(stderr);
+    }
   });
 
   if (process.env.NODE_ENV !== "production" && !process.argv.includes("--production")) {

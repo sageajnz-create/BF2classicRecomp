@@ -26,6 +26,11 @@ interface RecompConfig {
   deadzone: number;
   dispatch_gate: number;
   save_dir?: string;
+  audio_volume: number;
+  audio_mute: number;
+  player_name: string;
+  session_name: string;
+  net_port_base: number;
 }
 
 export default {
@@ -37,9 +42,14 @@ export default {
             <h2 class="text-lg font-bold font-mono text-white">RECOMPILATION SETTINGS</h2>
             <p class="text-xs font-mono text-recomp-textMuted">Bi-directional synchronization with bf2_recomp.ini & environment variables</p>
           </div>
-          <button id="btn-save-settings" class="px-6 py-2 rounded-lg bg-recomp-accent hover:bg-recomp-accentHover text-slate-950 font-bold font-mono tracking-wider transition shadow-[0_0_15px_rgba(56,189,248,0.3)]">
-            SAVE CONFIG
-          </button>
+          <div class="flex items-center space-x-3">
+            <button id="btn-reset-settings" class="px-4 py-2 rounded-lg bg-recomp-panel hover:bg-recomp-border border border-recomp-border text-xs font-mono font-bold text-slate-300 transition">
+              RESET DEFAULTS
+            </button>
+            <button id="btn-save-settings" class="px-6 py-2 rounded-lg bg-recomp-accent hover:bg-recomp-accentHover text-slate-950 font-bold font-mono tracking-wider transition shadow-[0_0_15px_rgba(56,189,248,0.3)]">
+              SAVE CONFIG
+            </button>
+          </div>
         </div>
 
         <div class="grid grid-cols-2 gap-6">
@@ -157,7 +167,7 @@ export default {
                 </select>
               </div>
               <div>
-                <label class="block text-xs font-mono text-slate-300 mb-1">Show FPS In Title</label>
+                <label class="block text-xs font-mono text-slate-300 mb-1">Show FPS & LAN HUD</label>
                 <select id="cfg-show-fps" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none">
                   <option value="1">Enabled</option>
                   <option value="0">Disabled</option>
@@ -165,11 +175,58 @@ export default {
               </div>
             </div>
           </div>
+
+          <!-- Audio Card -->
+          <div class="bg-recomp-panel border border-recomp-border rounded-lg p-5 flex flex-col space-y-4">
+            <h3 class="text-xs font-mono font-bold text-recomp-accent tracking-widest uppercase border-b border-recomp-border pb-2">
+              APU Software Audio
+            </h3>
+            <div>
+              <div class="flex justify-between items-center mb-1">
+                <label class="text-xs font-mono text-slate-300">Master Volume</label>
+                <span id="val-volume" class="text-xs font-mono text-recomp-accent font-bold">100%</span>
+              </div>
+              <input id="cfg-volume" type="range" min="0" max="100" step="1" value="100" class="w-full accent-recomp-accent bg-recomp-dark h-1.5 rounded cursor-pointer" />
+            </div>
+            <div>
+              <label class="block text-xs font-mono text-slate-300 mb-1">Mute All Audio (Software)</label>
+              <select id="cfg-mute" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none">
+                <option value="0">Unmuted</option>
+                <option value="1">Muted</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Network Card -->
+          <div class="bg-recomp-panel border border-recomp-border rounded-lg p-5 flex flex-col space-y-4">
+            <h3 class="text-xs font-mono font-bold text-recomp-accent tracking-widest uppercase border-b border-recomp-border pb-2">
+              Multiplayer & LAN Identity
+            </h3>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-mono text-slate-300 mb-1">Player Callsign</label>
+                <input id="cfg-player-name" type="text" value="Trooper" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-mono text-slate-300 mb-1">Port Offset (Multi-Client)</label>
+                <select id="cfg-net-port-base" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none">
+                  <option value="0">+0 (Default UDP 1000 / 3658)</option>
+                  <option value="1000">+1000 (UDP 2000 / 4658)</option>
+                  <option value="2000">+2000 (UDP 3000 / 5658)</option>
+                  <option value="3000">+3000 (UDP 4000 / 6658)</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-mono text-slate-300 mb-1">Default Host Session Title</label>
+              <input id="cfg-session-name" type="text" value="SWBF2 Recomp Match" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none" />
+            </div>
+          </div>
         </div>
       </div>
     `;
 
-    let activeConfig: RecompConfig = {
+    const makeDefaultConfig = (): RecompConfig => ({
       aspect: "16:9",
       res_scale: 2,
       window_scale: 2,
@@ -194,71 +251,104 @@ export default {
       mouse_invert_y: 0,
       deadzone: 0.18,
       dispatch_gate: 1,
+      audio_volume: 100,
+      audio_mute: 0,
+      player_name: "Trooper",
+      session_name: "SWBF2 Recomp Match",
+      net_port_base: 0,
+    });
+
+    let activeConfig: RecompConfig = makeDefaultConfig();
+
+    const applyToForm = (cfg: RecompConfig) => {
+      (container.querySelector<HTMLElement>("#cfg-res-scale") as HTMLSelectElement).value = String(cfg.res_scale);
+      (container.querySelector<HTMLElement>("#cfg-aspect") as HTMLSelectElement).value = cfg.aspect;
+      (container.querySelector<HTMLElement>("#cfg-fullscreen") as HTMLSelectElement).value = String(cfg.fullscreen);
+      (container.querySelector<HTMLElement>("#cfg-vsync") as HTMLSelectElement).value = String(cfg.vsync);
+      (container.querySelector<HTMLElement>("#cfg-cas") as HTMLSelectElement).value = String(cfg.cas);
+      (container.querySelector<HTMLElement>("#cfg-anisotropy") as HTMLSelectElement).value = String(cfg.anisotropy);
+      (container.querySelector<HTMLElement>("#cfg-fps-limit") as HTMLSelectElement).value = String(cfg.fps_limit);
+
+      (container.querySelector<HTMLElement>("#cfg-sens") as HTMLInputElement).value = String(cfg.mouse_sens);
+      (container.querySelector<HTMLElement>("#val-sens") as HTMLElement).innerText = `${cfg.mouse_sens.toFixed(2)}x`;
+
+      (container.querySelector<HTMLElement>("#cfg-deadzone") as HTMLInputElement).value = String(cfg.deadzone);
+      (container.querySelector<HTMLElement>("#val-deadzone") as HTMLElement).innerText = cfg.deadzone.toFixed(2);
+
+      (container.querySelector<HTMLElement>("#cfg-acc") as HTMLInputElement).value = String(cfg.mouse_acc);
+      (container.querySelector<HTMLElement>("#val-acc") as HTMLElement).innerText = cfg.mouse_acc === 1.0 ? "1.00 (Linear)" : `${cfg.mouse_acc.toFixed(2)} (Curved)`;
+
+      (container.querySelector<HTMLElement>("#cfg-invert-y") as HTMLSelectElement).value = String(cfg.mouse_invert_y);
+      (container.querySelector<HTMLElement>("#cfg-show-fps") as HTMLSelectElement).value = String(cfg.show_fps);
+
+      (container.querySelector<HTMLElement>("#cfg-volume") as HTMLInputElement).value = String(cfg.audio_volume ?? 100);
+      (container.querySelector<HTMLElement>("#val-volume") as HTMLElement).innerText = `${cfg.audio_volume ?? 100}%`;
+      (container.querySelector<HTMLElement>("#cfg-mute") as HTMLSelectElement).value = String(cfg.audio_mute ?? 0);
+
+      (container.querySelector<HTMLElement>("#cfg-player-name") as HTMLInputElement).value = cfg.player_name || "Trooper";
+      (container.querySelector<HTMLElement>("#cfg-session-name") as HTMLInputElement).value = cfg.session_name || "SWBF2 Recomp Match";
+      (container.querySelector<HTMLElement>("#cfg-net-port-base") as HTMLSelectElement).value = String(cfg.net_port_base ?? 0);
     };
 
     try {
       activeConfig = await invoke<RecompConfig>("get_game_config");
-
-      // Populate input values
-      (document.getElementById("cfg-res-scale") as HTMLSelectElement).value = String(activeConfig.res_scale);
-      (document.getElementById("cfg-aspect") as HTMLSelectElement).value = activeConfig.aspect;
-      (document.getElementById("cfg-fullscreen") as HTMLSelectElement).value = String(activeConfig.fullscreen);
-      (document.getElementById("cfg-vsync") as HTMLSelectElement).value = String(activeConfig.vsync);
-      (document.getElementById("cfg-cas") as HTMLSelectElement).value = String(activeConfig.cas);
-      (document.getElementById("cfg-anisotropy") as HTMLSelectElement).value = String(activeConfig.anisotropy);
-      (document.getElementById("cfg-fps-limit") as HTMLSelectElement).value = String(activeConfig.fps_limit);
-
-      (document.getElementById("cfg-sens") as HTMLInputElement).value = String(activeConfig.mouse_sens);
-      (document.getElementById("val-sens") as HTMLElement).innerText = `${activeConfig.mouse_sens.toFixed(2)}x`;
-
-      (document.getElementById("cfg-deadzone") as HTMLInputElement).value = String(activeConfig.deadzone);
-      (document.getElementById("val-deadzone") as HTMLElement).innerText = activeConfig.deadzone.toFixed(2);
-
-      (document.getElementById("cfg-acc") as HTMLInputElement).value = String(activeConfig.mouse_acc);
-      (document.getElementById("val-acc") as HTMLElement).innerText = activeConfig.mouse_acc === 1.0 ? "1.00 (Linear)" : `${activeConfig.mouse_acc.toFixed(2)} (Curved)`;
-
-      (document.getElementById("cfg-invert-y") as HTMLSelectElement).value = String(activeConfig.mouse_invert_y);
-      (document.getElementById("cfg-show-fps") as HTMLSelectElement).value = String(activeConfig.show_fps);
+      applyToForm(activeConfig);
     } catch (e) {
       console.warn("Failed to load initial settings:", e);
     }
 
+    const volInput = container.querySelector<HTMLElement>("#cfg-volume") as HTMLInputElement;
+    volInput?.addEventListener("input", () => {
+      const el = container.querySelector<HTMLElement>("#val-volume");
+      if (el) el.innerText = `${volInput.value}%`;
+    });
+
+    container.querySelector<HTMLElement>("#btn-reset-settings")?.addEventListener("click", () => {
+      activeConfig = makeDefaultConfig();
+      applyToForm(activeConfig);
+    });
+
     // Interactive slider value updates
-    const sensInput = document.getElementById("cfg-sens") as HTMLInputElement;
+    const sensInput = container.querySelector<HTMLElement>("#cfg-sens") as HTMLInputElement;
     sensInput?.addEventListener("input", () => {
-      const valElem = document.getElementById("val-sens");
+      const valElem = container.querySelector<HTMLElement>("#val-sens");
       if (valElem) valElem.innerText = `${parseFloat(sensInput.value).toFixed(2)}x`;
     });
 
-    const dzInput = document.getElementById("cfg-deadzone") as HTMLInputElement;
+    const dzInput = container.querySelector<HTMLElement>("#cfg-deadzone") as HTMLInputElement;
     dzInput?.addEventListener("input", () => {
-      const valElem = document.getElementById("val-deadzone");
+      const valElem = container.querySelector<HTMLElement>("#val-deadzone");
       if (valElem) valElem.innerText = parseFloat(dzInput.value).toFixed(2);
     });
 
-    const accInput = document.getElementById("cfg-acc") as HTMLInputElement;
+    const accInput = container.querySelector<HTMLElement>("#cfg-acc") as HTMLInputElement;
     accInput?.addEventListener("input", () => {
-      const valElem = document.getElementById("val-acc");
+      const valElem = container.querySelector<HTMLElement>("#val-acc");
       const v = parseFloat(accInput.value);
       if (valElem) valElem.innerText = v === 1.0 ? "1.00 (Linear)" : `${v.toFixed(2)} (Curved)`;
     });
 
     // Save button
-    document.getElementById("btn-save-settings")?.addEventListener("click", async () => {
+    container.querySelector<HTMLElement>("#btn-save-settings")?.addEventListener("click", async () => {
       const updated: RecompConfig = {
         ...activeConfig,
-        res_scale: parseInt((document.getElementById("cfg-res-scale") as HTMLSelectElement).value, 10),
-        aspect: (document.getElementById("cfg-aspect") as HTMLSelectElement).value,
-        fullscreen: parseInt((document.getElementById("cfg-fullscreen") as HTMLSelectElement).value, 10),
-        vsync: parseInt((document.getElementById("cfg-vsync") as HTMLSelectElement).value, 10),
-        cas: parseInt((document.getElementById("cfg-cas") as HTMLSelectElement).value, 10),
-        anisotropy: parseInt((document.getElementById("cfg-anisotropy") as HTMLSelectElement).value, 10),
-        fps_limit: parseInt((document.getElementById("cfg-fps-limit") as HTMLSelectElement).value, 10),
+        res_scale: parseInt((container.querySelector<HTMLElement>("#cfg-res-scale") as HTMLSelectElement).value, 10),
+        aspect: (container.querySelector<HTMLElement>("#cfg-aspect") as HTMLSelectElement).value,
+        fullscreen: parseInt((container.querySelector<HTMLElement>("#cfg-fullscreen") as HTMLSelectElement).value, 10),
+        vsync: parseInt((container.querySelector<HTMLElement>("#cfg-vsync") as HTMLSelectElement).value, 10),
+        cas: parseInt((container.querySelector<HTMLElement>("#cfg-cas") as HTMLSelectElement).value, 10),
+        anisotropy: parseInt((container.querySelector<HTMLElement>("#cfg-anisotropy") as HTMLSelectElement).value, 10),
+        fps_limit: parseInt((container.querySelector<HTMLElement>("#cfg-fps-limit") as HTMLSelectElement).value, 10),
         mouse_sens: parseFloat(sensInput.value),
         deadzone: parseFloat(dzInput.value),
         mouse_acc: parseFloat(accInput.value),
-        mouse_invert_y: parseInt((document.getElementById("cfg-invert-y") as HTMLSelectElement).value, 10),
-        show_fps: parseInt((document.getElementById("cfg-show-fps") as HTMLSelectElement).value, 10),
+        mouse_invert_y: parseInt((container.querySelector<HTMLElement>("#cfg-invert-y") as HTMLSelectElement).value, 10),
+        show_fps: parseInt((container.querySelector<HTMLElement>("#cfg-show-fps") as HTMLSelectElement).value, 10),
+        audio_volume: parseInt(volInput.value, 10),
+        audio_mute: parseInt((container.querySelector<HTMLElement>("#cfg-mute") as HTMLSelectElement).value, 10),
+        player_name: (container.querySelector<HTMLElement>("#cfg-player-name") as HTMLInputElement).value.trim() || "Trooper",
+        session_name: (container.querySelector<HTMLElement>("#cfg-session-name") as HTMLInputElement).value.trim() || "SWBF2 Recomp Match",
+        net_port_base: parseInt((container.querySelector<HTMLElement>("#cfg-net-port-base") as HTMLSelectElement).value, 10),
       };
 
       try {
@@ -270,10 +360,10 @@ export default {
           3: "1920x1440 (3x QHD)",
           4: "2560x1920 (4x 4K)",
         };
-        const footerRes = document.getElementById("footer-res-summary");
+        const footerRes = container.isConnected ? document.getElementById("footer-res-summary") : null;
         if (footerRes) footerRes.innerText = `INTERNAL: ${resLabels[updated.res_scale] || "2x HD"} | ASPECT: ${updated.aspect}`;
 
-        const saveBtn = document.getElementById("btn-save-settings");
+        const saveBtn = container.querySelector<HTMLElement>("#btn-save-settings");
         if (saveBtn) {
           const original = saveBtn.innerText;
           saveBtn.innerText = "SAVED!";
@@ -284,7 +374,7 @@ export default {
           }, 1500);
         }
       } catch (err: any) {
-        const saveBtn = document.getElementById("btn-save-settings");
+        const saveBtn = container.querySelector<HTMLElement>("#btn-save-settings");
         if (saveBtn) {
           const original = saveBtn.innerText;
           saveBtn.innerText = "SAVE FAILED";
