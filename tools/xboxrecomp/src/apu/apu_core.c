@@ -48,6 +48,38 @@ uint64_t g_dbg_muted_voices[4] = { 0 };
 
 /* Global audio mute — disables all AWD/mixer sound playback */
 volatile int g_audio_muted = 0;  /* 0 = audio enabled */
+/* Software master volume percentage (0..100, -1 = read RECOMP_AUDIO_VOLUME) */
+volatile int g_audio_volume = -1;
+
+void xbox_apu_set_volume(int percent)
+{
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    g_audio_volume = percent;
+}
+
+int xbox_apu_get_volume(void)
+{
+    int v = g_audio_volume;
+    if (v < 0) {
+        const char *e = getenv("RECOMP_AUDIO_VOLUME");
+        v = (e && *e) ? atoi(e) : 100;
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        g_audio_volume = v;
+    }
+    return v;
+}
+
+void xbox_apu_set_muted(int muted)
+{
+    g_audio_muted = muted ? 1 : 0;
+}
+
+int xbox_apu_get_muted(void)
+{
+    return g_audio_muted ? 1 : 0;
+}
 
 /* ============================================================
  * Debug frame markers (minimal stubs)
@@ -898,28 +930,39 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
      * has to start from silence. */
     memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
 
-    if (g_audio_muted) {
+    int muted = g_audio_muted;
+    int vol = xbox_apu_get_volume();
+
+    memset(extra, 0, sizeof(extra));
+    if (g_test_tone.active) {
+        for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
+            int16_t s = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
+            extra[i][0] = s;
+            extra[i][1] = s;
+            g_test_tone.phase += g_test_tone.phase_inc;
+            if (g_test_tone.phase >= 2.0 * M_PI)
+                g_test_tone.phase -= 2.0 * M_PI;
+        }
+    }
+    /* Advance software voices even if only silence will reach the device. */
+    mixer_render(extra, MIXER_FRAME_SAMPLES);
+    if (muted || vol == 0) {
         memset(period, 0, sizeof(period));
     } else {
-        memset(extra, 0, sizeof(extra));
-        if (g_test_tone.active) {
+        mix_into(period, (const int16_t (*)[2])extra, MIXER_FRAME_SAMPLES);
+        if (vol < 100) {
             for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
-                int16_t s = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
-                extra[i][0] = s;
-                extra[i][1] = s;
-                g_test_tone.phase += g_test_tone.phase_inc;
-                if (g_test_tone.phase >= 2.0 * M_PI)
-                    g_test_tone.phase -= 2.0 * M_PI;
+                period[i][0] = (int16_t)(((int32_t)period[i][0] * vol) / 100);
+                period[i][1] = (int16_t)(((int32_t)period[i][1] * vol) / 100);
             }
         }
-        mixer_render(extra, MIXER_FRAME_SAMPLES);
-        mix_into(period, (const int16_t (*)[2])extra, MIXER_FRAME_SAMPLES);
     }
 
     /* A period dropped while pacing is stalled never reaches the device,
      * so it stays out of the dump too. */
-    if (!(xa2_is_active() && d->pace_stalled))
+    if (!(xa2_is_active() && d->pace_stalled)) {
         apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
+    }
 
     if (xa2_is_active()) {
         if (!d->pace_stalled) {
@@ -1176,6 +1219,11 @@ static void apu_irq_stats_line(void)
 static void *mcpx_apu_frame_thread(void *arg)
 {
     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
+#ifdef _WIN32
+    /* Keep the 5.3 ms audio feeder ahead of CPU-bound guest/render threads. */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    bool timer_period_set = (timeBeginPeriod(1) == TIMERR_NOERROR);
+#endif
     qemu_mutex_lock(&d->lock);
 
     while (!qatomic_read(&d->exiting)) {
@@ -1251,14 +1299,14 @@ static void *mcpx_apu_frame_thread(void *arg)
         {
             uint32_t sectl = qatomic_read(&d->regs[NV_PAPU_SECTL]);
             uint32_t ssl = qatomic_read(&d->regs[NV_PAPU_SSL]);
-            d->sample_count += NUM_SAMPLES_PER_FRAME;
-            if (ssl
-                    && d->sample_count >= ssl
-                    && (sectl & NV_PAPU_SECTL_XCNTMODE)
-                           != NV_PAPU_SECTL_XCNTMODE_OFF) {
-                d->sample_count -= ssl;
-                qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_SSLINTSTS);
-                d->set_irq = true;
+            if ((sectl & NV_PAPU_SECTL_XCNTMODE)
+                    != NV_PAPU_SECTL_XCNTMODE_OFF) {
+                d->sample_count += NUM_SAMPLES_PER_FRAME;
+                if (ssl && d->sample_count >= ssl) {
+                    d->sample_count -= ssl;
+                    qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_SSLINTSTS);
+                    d->set_irq = true;
+                }
             }
         }
 
@@ -1302,6 +1350,10 @@ static void *mcpx_apu_frame_thread(void *arg)
     }
 
     qemu_mutex_unlock(&d->lock);
+#ifdef _WIN32
+    if (timer_period_set)
+        timeEndPeriod(1);
+#endif
     return NULL;
 }
 
@@ -1371,6 +1423,7 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
     g_apu_ram_ptr = ram_ptr;
     g_state = d;
     d->ram_ptr = ram_ptr;
+    d->mcpx_ptr = (uint8_t *)xbox_GetMcpxMemory();
     /* A line left up by a previous instance would call the guest ISR
      * against this one's empty ISTS. */
     InterlockedExchange(&s_irq_line, 0);
@@ -1385,6 +1438,11 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr)
             fprintf(stderr, "[APU] solo: only voice %d is mixed\n",
                     g_dbg_voice_monitor);
         }
+        const char *mute_env = getenv("RECOMP_AUDIO_MUTE");
+        if (mute_env && *mute_env && atoi(mute_env) != 0) {
+            g_audio_muted = 1;
+        }
+        (void)xbox_apu_get_volume();
     }
 
     d->set_irq = false;
@@ -1639,7 +1697,6 @@ void apu_mixer_get_state(int slot, uint32_t *byte_offset, int *active, int *loop
 
 void apu_mixer_play(int slot, int looping)
 {
-    if (g_audio_muted) return;
     if (slot < 0 || slot >= APU_MIXER_MAX_VOICES) return;
     EnterCriticalSection(&g_mixer_cs);
     APUMixerVoice *v = &g_mixer_voices[slot];
@@ -1681,6 +1738,11 @@ void apu_mixer_stop(int slot)
     LeaveCriticalSection(&g_mixer_cs);
 }
 
+static int32_t sample_between(int16_t first, int16_t next, uint32_t fraction)
+{
+    return first + (int32_t)((int64_t)(next - first) * fraction / 65536);
+}
+
 /* Mix all active voices into frame_buf. Called from mcpx_apu_monitor_frame.
  * Keep 16 fractional bits in a wide offset so buffers can exceed 65536 frames. */
 static void mixer_render(int16_t frame_buf[][2], int num_samples)
@@ -1719,11 +1781,19 @@ static void mixer_render(int16_t frame_buf[][2], int num_samples)
             }
 
             int32_t left, right;
+            uint32_t fraction = (uint32_t)pos & 0xffff;
+            uint32_t next_frame = src_frame + 1;
+            if (next_frame >= total_frames)
+                next_frame = voice->looping ? 0 : src_frame;
+
             if (voice->num_channels >= 2) {
-                left  = (int32_t)(voice->pcm_data[src_frame * 2] * vol);
-                right = (int32_t)(voice->pcm_data[src_frame * 2 + 1] * vol);
+                left = (int32_t)(sample_between(voice->pcm_data[src_frame * 2],
+                                                voice->pcm_data[next_frame * 2], fraction) * vol);
+                right = (int32_t)(sample_between(voice->pcm_data[src_frame * 2 + 1],
+                                                 voice->pcm_data[next_frame * 2 + 1], fraction) * vol);
             } else {
-                left = right = (int32_t)(voice->pcm_data[src_frame] * vol);
+                left = right = (int32_t)(sample_between(voice->pcm_data[src_frame],
+                                                        voice->pcm_data[next_frame], fraction) * vol);
             }
 
             /* Accumulate (mix) into frame_buf with clamping */

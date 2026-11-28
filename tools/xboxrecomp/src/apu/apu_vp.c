@@ -1409,6 +1409,7 @@ done:
  * Voice processing (main per-voice function)
  * ============================================================ */
 
+
 static void voice_process(MCPXAPUState *d,
                           float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
                           float sample_buf[NUM_SAMPLES_PER_FRAME][2],
@@ -1606,9 +1607,15 @@ static void voice_process(MCPXAPUState *d,
         float g0 = f->gain_valid ? f->gain_prev[b] : g;
         float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
         f->gain_prev[b] = g;
+        /* In NVIDIA MCPX / XDK DirectSound, 3D voices route to hrtf_submix[0..3]
+         * in {FL, BL, FR, BR} order: slots 0..1 carry the left HRTF ear and
+         * slots 2..3 carry the right ear. Using (b % 2) mapped slot 2 (FR)
+         * to Left, collapsing every 3D voice onto Left in both speakers. */
+        unsigned int ch = (v < MCPX_HW_MAX_3D_VOICES && output_channels == 2 && b < 4)
+            ? (unsigned int)(b >> 1)
+            : (unsigned int)(b % output_channels);
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] +=
-                (g0 + step * (i + 1)) * samples[i][b % output_channels];
+            mixbins[bin[b]][i] += (g0 + step * (i + 1)) * samples[i][ch];
         }
     }
     d->vp.filters[v].gain_valid = true;

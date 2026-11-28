@@ -20,6 +20,19 @@
 void *recomp_lookup(unsigned long address) { (void)address; abort(); }
 void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
 
+#if defined(_WIN32)
+/* The runtime links the Windows overlay input hooks even in an audio fixture. */
+bool overlay_is_open(void) { return false; }
+void overlay_set_open(bool open) { (void)open; }
+void overlay_toggle(void) {}
+void overlay_set_mouse_pos(int x, int y) { (void)x; (void)y; }
+void overlay_on_mouse_click(int x, int y, bool down) { (void)x; (void)y; (void)down; }
+void overlay_navigate(int delta) { (void)delta; }
+void overlay_adjust_value(int delta) { (void)delta; }
+void overlay_activate(void) {}
+void overlay_next_tab(void) {}
+#endif
+
 #define PERIOD 256
 #define SUB    NUM_SAMPLES_PER_FRAME      /* 32 */
 
@@ -752,6 +765,33 @@ int main(int argc, char **argv)
         for (ok = 1, i = 0; i < PERIOD; i++)
             if (got[i][0] || got[i][1]) ok = 0;
         CHECK("muted period is silent", ok && got_samples == PERIOD);
+        g_audio_muted = 0;
+        apu_mixer_free_voice(slot);
+    }
+
+    /* Software voices interpolate at fractional positions and still advance
+     * during mute, so an expired one-shot cannot resume on unmute. */
+    {
+        static int16_t pcm[130] = { 0, 2000, 4000, 6000 };
+        int slot = apu_mixer_alloc_voice();
+        APUMixerVoice *v = apu_mixer_get_voice(slot);
+        CHECK("interpolation voice allocated", slot >= 0 && v);
+        v->pcm_data = pcm;
+        v->pcm_bytes = sizeof(pcm);
+        v->num_channels = 1;
+        v->sample_rate = 24000;
+        v->volume = 1.0f;
+        apu_mixer_play(slot, 0);
+
+        got_calls = got_samples = 0;
+        run_period(d);
+        CHECK("24 kHz mixer interpolates both channels",
+              got[1][0] == clamp16(want_l(1) + 1000) &&
+              got[1][1] == clamp16(want_r(1) + 1000));
+        CHECK("voice still playing at the end of the first period", v->active);
+        g_audio_muted = 1;
+        run_period(d);
+        CHECK("one-shot expires while muted", !v->active);
         g_audio_muted = 0;
         apu_mixer_free_voice(slot);
     }

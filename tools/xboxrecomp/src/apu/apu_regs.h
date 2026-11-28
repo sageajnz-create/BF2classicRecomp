@@ -125,6 +125,8 @@
 #define NV_PAPU_EPYMEM                                   0x00006000
 #define NV_PAPU_EPPMEM                                   0x0000A000
 #define NV_PAPU_EPRST                                    0x0000FFFC
+#define NV_PAPU_EPRST_EPRST                                 (1 << 0)
+#define NV_PAPU_EPRST_EPDSPRST                              (1 << 1)
 
 /* audio processor object / front-end messages */
 #define NV1BA0_PIO_FREE                                  0x00000010

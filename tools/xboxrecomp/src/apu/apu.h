@@ -75,6 +75,13 @@ void apu_mixer_get_state(int slot, uint32_t *byte_offset, int *active, int *loop
 void apu_mixer_play(int slot, int looping);
 void apu_mixer_stop(int slot);
 
+/* Live software master volume (0..100%) and mute control inside the APU
+ * sample pipeline. Never queries or modifies host OS audio devices. */
+void xbox_apu_set_volume(int percent);
+int  xbox_apu_get_volume(void);
+void xbox_apu_set_muted(int muted);
+int  xbox_apu_get_muted(void);
+
 #ifdef __cplusplus
 }
 #endif

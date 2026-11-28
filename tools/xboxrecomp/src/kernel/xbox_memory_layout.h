@@ -249,6 +249,9 @@ void *xbox_GetMemoryBase(void);
  * Returns 0 if memory is mapped at original Xbox addresses (ideal case).
  */
 ptrdiff_t xbox_GetMemoryOffset(void);
+/* Native base of the MCPX southbridge aperture (Xbox VA 0xFE800000), or
+ * NULL before xbox_MemoryLayoutInit(). */
+void *xbox_GetMcpxMemory(void);
 /* Bytes of guest address space mapped, for bounds-checking a guest pointer
  * that came out of guest memory rather than from this side. */
 size_t xbox_GetMappedSize(void);

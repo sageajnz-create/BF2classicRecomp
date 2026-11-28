@@ -234,7 +234,7 @@ hrtf_filter_set_target_params(HrtfFilter *f, float hrir_coeff[2][HRTF_NUM_TAPS],
         for (int k = 0; k < HRTF_NUM_TAPS; k++) {
             s += fabsf(coeff[k]);
         }
-        if (s == 0.0f || s == 1.0f) break;
+        if (s == 0.0f || s == 1.0f) continue;
         for (int k = 0; k < HRTF_NUM_TAPS; k++) {
             coeff[k] /= s;
         }
@@ -482,6 +482,7 @@ struct MCPXAPUState {
 
     MemoryRegion *ram;
     uint8_t *ram_ptr;
+    uint8_t *mcpx_ptr;
     MemoryRegion mmio;
 
     MCPXAPUVPState vp;
@@ -528,6 +529,12 @@ struct MCPXAPUState {
         void *stream; /* SDL_AudioStream* - stubbed */
         int queued_bytes_low, queued_bytes_high;
     } monitor;
+
+    /* Speaker stereo fallback state (zero-initialized cleanly per instance). */
+    float dsp_3d_dc_in[2];
+    float dsp_3d_dc_out[2];
+    float dsp_3d_env;
+    float dsp_master_env;
 };
 
 /* ============================================================

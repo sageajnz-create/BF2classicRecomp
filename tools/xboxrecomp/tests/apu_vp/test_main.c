@@ -213,10 +213,17 @@ static void mono_hrtf_keeps_binaural_channels(void)
     static MCPXAPUState d;
     static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
     const uint16_t v = 0;
-    const uint32_t vola_binaural =
+    /* Hardware DirectSound programs hrtf_submix in {FL, BL, FR, BR} order:
+     * slots 0..1 (VOLA) receive Left HRTF ear and slots 2..3 (VOLB) receive
+     * Right HRTF ear. */
+    const uint32_t vola_left_pair =
         0xFFFFFFFFu &
         ~NV_PAVS_VOICE_TAR_VOLA_VOLUME0 &
         ~NV_PAVS_VOICE_TAR_VOLA_VOLUME1;
+    const uint32_t volb_right_pair =
+        0xFFFFFFFFu &
+        ~NV_PAVS_VOICE_TAR_VOLB_VOLUME2 &
+        ~NV_PAVS_VOICE_TAR_VOLB_VOLUME3;
     HrtfFilter *hrtf;
 
     memset(s_ram, 0, RAM_SIZE);
@@ -224,8 +231,8 @@ static void mono_hrtf_keeps_binaural_channels(void)
     memset(mixbins, 0, sizeof(mixbins));
     d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
     d.vp.hrtf_submix[0] = 6;
-    d.vp.hrtf_submix[1] = 7;
-    d.vp.hrtf_submix[2] = 8;
+    d.vp.hrtf_submix[1] = 8;
+    d.vp.hrtf_submix[2] = 7;
     d.vp.hrtf_submix[3] = 9;
 
     set_voice_reg(v, NV_PAVS_VOICE_CFG_FMT,
@@ -233,8 +240,8 @@ static void mono_hrtf_keeps_binaural_channels(void)
     set_voice_reg(v, NV_PAVS_VOICE_PAR_STATE,
                   NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
     set_voice_reg(v, NV_PAVS_VOICE_CFG_HRTF_TARGET, 0);
-    set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_binaural);
-    set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLB, 0xFFFFFFFFu);
+    set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLA, vola_left_pair);
+    set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLB, volb_right_pair);
     set_voice_reg(v, NV_PAVS_VOICE_TAR_VOLC, 0xFFFFFFFFu);
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
         mixbins[20][i] = 1.0f;
@@ -248,10 +255,12 @@ static void mono_hrtf_keeps_binaural_channels(void)
     voice_process(&d, mixbins, d.vp.sample_buf, v, 0);
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
         if (fabsf(mixbins[6][i] - 1.0f) > 1e-6f ||
-            fabsf(mixbins[7][i] + 1.0f) > 1e-6f) {
+            fabsf(mixbins[8][i] - 1.0f) > 1e-6f ||
+            fabsf(mixbins[7][i] + 1.0f) > 1e-6f ||
+            fabsf(mixbins[9][i] + 1.0f) > 1e-6f) {
             CHECK(0,
-                  "mono HRTF sample %d routed left/right as %f/%f, expected 1/-1",
-                  i, mixbins[6][i], mixbins[7][i]);
+                  "mono HRTF sample %d routed FL/BL/FR/BR as %.3f/%.3f/%.3f/%.3f, expected 1/1/-1/-1",
+                  i, mixbins[6][i], mixbins[8][i], mixbins[7][i], mixbins[9][i]);
             break;
         }
     }

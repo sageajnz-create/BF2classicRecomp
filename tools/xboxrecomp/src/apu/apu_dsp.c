@@ -23,8 +23,12 @@
  */
 
 #include "apu_state.h"
+#include "apu.h"
 #include "fpconv.h"
+#include "../kernel/xbox_memory_layout.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,10 +66,13 @@
  */
 #define APU_DSP_ACK_MAX 8
 #define GP_DOORBELL_OFFSET 0x810u
+#define EP_APERTURE_OFFSET 0x50000u
+#define EP_PRAM_BOOT_BYTES 0x1000u
 static uint32_t s_dsp_ack[APU_DSP_ACK_MAX];
 static int s_dsp_ack_count = -1;
 static int s_dsp_ack_auto;                /* =auto: derive from GPSADDR */
 static uint32_t s_dsp_ack_auto_page;      /* the page last reported */
+static uint32_t s_ep_loaded_page;         /* EP scratch page copied to EPPMEM */
 static volatile int s_gp_in_reset;        /* last GPRST write held the GP */
 
 static void dsp_ack_init(void)
@@ -167,6 +174,63 @@ static uint32_t *dsp_ack_auto_slot(MCPXAPUState *d)
     return (uint32_t *)(mcpx_apu_phys(page) + GP_DOORBELL_OFFSET);
 }
 
+/* Synchronize EP program RAM (0xFE85A000 = EP aperture + NV_PAPU_EPPMEM) from
+ * NV_PAPU_EPSADDR's first scratch page once EP reset (NV_PAPU_EPRST) is
+ * released. XDK DirectSound writes the resident EP DSP image into EP scratch
+ * offset 0 (whose word 6 at +0x18 is the 0x00CCCCCC readiness canary) and
+ * checks *(uint32_t *)0xFE85A018 == 0x00CCCCCC every DirectSoundDoWork(); when
+ * EPPMEM stayed zeroed, DoWork executed CMcpxAPU::Reset (SECTL off + 10 ms
+ * stall + SECTL on) every single frame. */
+static void dsp_ep_program_sync(MCPXAPUState *d)
+{
+    uint8_t *mcpx = d->mcpx_ptr ? d->mcpx_ptr : (uint8_t *)xbox_GetMcpxMemory();
+    const uint32_t run = NV_PAPU_EPRST_EPRST | NV_PAPU_EPRST_EPDSPRST;
+    uint32_t eprst, sge, page;
+    const uint8_t *src;
+    uint8_t *dst;
+    int non_zero = 0;
+
+    if (!mcpx)
+        return;
+
+    eprst = *(const volatile uint32_t *)(mcpx + EP_APERTURE_OFFSET + NV_PAPU_EPRST);
+    if ((eprst & run) != run) {
+        s_ep_loaded_page = 0;
+        return;
+    }
+
+    sge = qatomic_read(&d->regs[NV_PAPU_EPSADDR]);
+    if (!sge)
+        return;
+    page = *(const uint32_t *)mcpx_apu_phys(sge);
+    if (!page || (page & 0xFFFu))
+        return;
+
+    src = mcpx_apu_phys(page);
+    for (int i = 0; i < 8; i++) {
+        if (((const uint32_t *)src)[i] != 0) {
+            non_zero = 1;
+            break;
+        }
+    }
+    if (!non_zero)
+        return;
+
+    dst = mcpx + EP_APERTURE_OFFSET + NV_PAPU_EPPMEM;
+    if (page == s_ep_loaded_page &&
+        *(const volatile uint32_t *)(dst + 0x18u) == *(const uint32_t *)(src + 0x18u)) {
+        return;
+    }
+
+    memcpy(dst, src, EP_PRAM_BOOT_BYTES);
+    if (page != s_ep_loaded_page) {
+        fprintf(stderr, "[APU] EP DSP P-RAM synced from EPSADDR 0x%08X page 0x%08X (%s) -> 0xFE85A000 (word6=0x%08X)\n",
+                sge, page, mcpx_apu_phys_class(page),
+                *(const uint32_t *)(dst + 0x18u));
+    }
+    s_ep_loaded_page = page;
+}
+
 void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
 {
     int i;
@@ -184,6 +248,7 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
                                 " acknowledged\n", *slot);
             *slot = 0;
         }
+        dsp_ep_program_sync(d);
     }
     for (i = 0; i < s_dsp_ack_count; i++) {
         uint32_t *slot = (uint32_t *)(d->ram_ptr + s_dsp_ack[i]);
@@ -197,6 +262,14 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
     }
 }
 
+static void dsp_reset_mixdown_state(MCPXAPUState *d)
+{
+    memset(d->dsp_3d_dc_in, 0, sizeof(d->dsp_3d_dc_in));
+    memset(d->dsp_3d_dc_out, 0, sizeof(d->dsp_3d_dc_out));
+    d->dsp_3d_env = 0.0f;
+    d->dsp_master_env = 0.0f;
+}
+
 void mcpx_apu_dsp_init(MCPXAPUState *d)
 {
     /* The doorbell ack's state is file-static, so it outlives an instance:
@@ -206,6 +279,7 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
     s_dsp_ack_count = -1;                  /* re-read on the first poll */
     s_dsp_ack_auto = 0;
     s_dsp_ack_auto_page = 0;
+    s_ep_loaded_page = 0;
     s_gp_in_reset = 0;
 
     /* Allocate minimal DSP state for GP and EP.
@@ -219,6 +293,8 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
 
     d->gp.realtime = false;
     d->ep.realtime = false;
+
+    dsp_reset_mixdown_state(d);
 
     fprintf(stderr, "[APU] DSP GP/EP initialized (STUBBED - passthrough mode)\n");
 }
@@ -291,22 +367,64 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
              * mixdown that stops discarding audio. */
             float left, right;
             if (mcpx_apu_mixdown_all() && mcpx_apu_mixdown_speakers()) {
-                /* ITU-R BS.775 stereo downmix of XDK speaker bins (0..9):
-                 * 0 FL, 1 FR, 2 Center, 3 LFE, 4 BL, 5 BR, 6..9 crosstalk FL/FR/BL/BR.
-                 * Center (2) and rears (4,5) at -3 dB (0.7071) to both sides;
-                 * LFE (3) omitted to prevent right-channel clipping;
-                 * I3DL2 reverb send (10) at -6 dB (0.5) to both sides;
-                 * FX sends (11..31) even/odd. */
+                /* Speaker-role stereo downmix without GP DSP emulation:
+                 *   0..5 : 2D speaker bed (FL/FR unity, C and BL/BR at -3 dB).
+                 *   6..9 : 3D HRTF bed (FL/FR unity, BL/BR at -3 dB), DC-blocked
+                 *          (~12 Hz HPF) and soft-compressed as a stereo-linked bus
+                 *          so stacked explosions/thrusters stay bounded without
+                 *          ducking the 2D soundtrack or emitting subsonic offsets.
+                 *   10..31: I3DL2 reverb and aux FX sends are excluded from dry
+                 *          speaker summing (they carry occluded/wet-only voices
+                 *          that hardware diffuses in the GP DSP).
+                 * Finally, a stereo-linked peak limiter prevents digital hard
+                 * clipping while keeping L/R balance intact. */
                 const float g = 0.70710678f;
-                left  = mixbins[0][i] + g * (mixbins[2][i] + mixbins[4][i])
-                      + mixbins[6][i] + g * mixbins[8][i] + 0.5f * mixbins[10][i];
-                right = mixbins[1][i] + g * (mixbins[2][i] + mixbins[5][i])
-                      + mixbins[7][i] + g * mixbins[9][i] + 0.5f * mixbins[10][i];
-                for (int b = 11; b < NUM_MIXBINS; ++b) {
-                    if (b & 1) right += mixbins[b][i];
-                    else       left  += mixbins[b][i];
+                const float bed_l = mixbins[0][i] + g * (mixbins[2][i] + mixbins[4][i]);
+                const float bed_r = mixbins[1][i] + g * (mixbins[2][i] + mixbins[5][i]);
+                float sfx_l = mixbins[6][i] + g * mixbins[8][i];
+                float sfx_r = mixbins[7][i] + g * mixbins[9][i];
+
+                /* 12 Hz 1st-order DC blocker on 3D bus only (keeps 2D bins linear). */
+                const float dc_r = 0.9984f;
+                float hp_l = sfx_l - d->dsp_3d_dc_in[0] + dc_r * d->dsp_3d_dc_out[0];
+                float hp_r = sfx_r - d->dsp_3d_dc_in[1] + dc_r * d->dsp_3d_dc_out[1];
+                if (fabsf(hp_l) < 1e-18f) hp_l = 0.0f;
+                if (fabsf(hp_r) < 1e-18f) hp_r = 0.0f;
+                d->dsp_3d_dc_in[0] = sfx_l; d->dsp_3d_dc_out[0] = hp_l;
+                d->dsp_3d_dc_in[1] = sfx_r; d->dsp_3d_dc_out[1] = hp_r;
+                sfx_l = hp_l;
+                sfx_r = hp_r;
+
+                /* Stereo-linked 3D bus soft compressor/limiter (~120 ms release). */
+                float p3 = fmaxf(fabsf(sfx_l), fabsf(sfx_r));
+                d->dsp_3d_env = (p3 > d->dsp_3d_env)
+                    ? p3
+                    : d->dsp_3d_env * 0.9998264f;
+                if (d->dsp_3d_env < 1e-12f) d->dsp_3d_env = 0.0f;
+                if (d->dsp_3d_env > 0.45f) {
+                    float target = 0.45f + (d->dsp_3d_env - 0.45f) * 0.22f;
+                    if (target > 0.68f) target = 0.68f;
+                    float g3 = target / d->dsp_3d_env;
+                    sfx_l *= g3;
+                    sfx_r *= g3;
+                }
+
+                left  = bed_l + sfx_l;
+                right = bed_r + sfx_r;
+
+                /* Stereo-linked master peak limiter (~100 ms release at 48 kHz). */
+                float mp = fmaxf(fabsf(left), fabsf(right));
+                d->dsp_master_env = (mp > d->dsp_master_env)
+                    ? mp
+                    : d->dsp_master_env * 0.9997917f;
+                if (d->dsp_master_env < 1e-12f) d->dsp_master_env = 0.0f;
+                if (d->dsp_master_env > 0.95f) {
+                    float gm = 0.95f / d->dsp_master_env;
+                    left  *= gm;
+                    right *= gm;
                 }
             } else if (mcpx_apu_mixdown_all()) {
+                dsp_reset_mixdown_state(d);
                 left = 0.0f;
                 right = 0.0f;
                 for (int b = 0; b < NUM_MIXBINS; ++b) {
@@ -314,6 +432,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                     else       left  += mixbins[b][i];
                 }
             } else {
+                dsp_reset_mixdown_state(d);
                 left = mixbins[0][i];
                 right = mixbins[1][i];
             }
@@ -328,6 +447,8 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
             d->monitor.frame_buf[off + i][0] = (int16_t)(left * 32767.0f);
             d->monitor.frame_buf[off + i][1] = (int16_t)(right * 32767.0f);
         }
+    } else {
+        dsp_reset_mixdown_state(d);
     }
 
     g_dbg.gp.cycles = 0;

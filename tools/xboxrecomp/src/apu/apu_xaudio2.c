@@ -25,11 +25,11 @@
 
 #define XA2_SAMPLE_RATE   48000
 #define XA2_CHANNELS      2
-/* Device buffer size and count. Defaults 512 x 4 (10.7 ms each, 43 ms
- * worst case queued); RECOMP_AUDIO_BUF_SAMPLES and RECOMP_AUDIO_BUF_COUNT
- * override them at xa2_init, clamped to the static storage below. */
+/* Keep 10.7 ms chunks but allow roughly 85 ms of queued audio. The extra
+ * reserve lets playback ride out brief producer stalls during loading.
+ * RECOMP_AUDIO_BUF_SAMPLES and RECOMP_AUDIO_BUF_COUNT can override this. */
 #define XA2_BUF_SAMPLES_DEFAULT 512
-#define XA2_NUM_BUFS_DEFAULT    4
+#define XA2_NUM_BUFS_DEFAULT    8
 #define XA2_BUF_SAMPLES_MIN     128
 #define XA2_BUF_SAMPLES_MAX     4096
 #define XA2_NUM_BUFS_MIN        2
