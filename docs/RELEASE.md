@@ -4,8 +4,8 @@
 
 | Target | Evidence | Release status |
 | --- | --- | --- |
-| Windows x64 | Local `v0.1.0-preview.4` adds the post-`preview.3` stereo audio fixes and restores render timing. The live overlay showed 59.4 FPS across a five-second window at the 60 FPS setting. All four tabs rendered and the test persisted input, volume, mute, and port offset. | Local release candidate. Player listening, physical controller acceptance and catalog installation are pending. |
-| Native Linux x64 | The OpenGL vertex program fix restored visible output under Mesa llvmpipe in WSL. The native overlay rendered all four tabs and saved the tested settings. Renderer component tests passed with GLSL JIT enabled and disabled. | Experimental OpenGL build. Native hardware visual and performance acceptance is pending. |
+| Windows x64 | Local `v0.1.0-preview.4` adds the post-`preview.3` stereo audio fixes and restores render timing. The live overlay showed 59.4 FPS across a five-second window at the 60 FPS setting. All four tabs rendered and the test persisted input, volume, mute, and port offset. | Local release candidate. System Link joining, player listening, physical controller acceptance, and catalog installation are pending. |
+| Native Linux x64 | The OpenGL fix restored visible output under Mesa in WSL. The native overlay rendered all four tabs and saved the tested settings. Coruscant combat, movement and firing worked on the RX 6650 XT through WSL's D3D12-backed OpenGL. Renderer component tests passed on both llvmpipe and the GPU-backed driver. | Experimental OpenGL build. Native hardware visual and performance acceptance is pending. |
 | Proton and Wine | An older Wine/DXVK smoke test reached offline combat. The newer CachyOS log records flips during startup. | A complete hardware playthrough on the target configuration is pending. |
 
 The historical CachyOS flip counters measure presentation activity. Use frame timings from a real match to assess gameplay performance. See the [port handoff](../HANDOFF.md) and [port history](history/port-log.md) for earlier results.

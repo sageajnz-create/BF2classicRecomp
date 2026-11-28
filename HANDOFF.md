@@ -1,24 +1,75 @@
 # Port status and handoff
 
-Updated 23 November 2026 NZDT.
+Updated 29 November 2026 NZDT.
 
-- **Windows** builds with D3D11, XAudio2, and the F1/Home overlay. Local
-  testing previously completed Coruscant Conquest. The archived benchmark
-  recorded a 64.5 FPS weighted average over 12 combat windows at 2× on the
-  test PC. See the [port log](docs/history/port-log.md) for its settings.
-- **Native Linux x86-64** reached the title in WSL2, saved and reopened a
-  profile, and loaded, spawned, moved, and fired in Coruscant Conquest.
-  Combat ran at about 3–4 FPS with software NV2A rendering. The preview also
-  has some menu rendering errors. Six startup checks passed after the guest
-  address reservation fix. Real audio playback, full-match completion, and
-  GeForce 940M performance on Bazzite remain unverified.
-- **Proton and Wine** use the Windows runtime. The local Wine/DXVK smoke test
-  reached combat. The reported Hotfix crash as audio starts and 0 FPS stalls
-  under Proton 11.0.2 and Experimental need logs from the Bazzite laptop.
+> **HOST RULE:** Never touch, modify, or query Windows host audio settings or audio devices. Keep copyrighted disc assets (`*.iso`, `*.xbe`, `local/disc/`, `game_files/`), local saves, logs, and compiled binaries out of Git commits and release archives.
 
-The local Linux archive is `out/swbf2-linux-x86_64-preview.tar.gz`. Keep test
-captures and diagnostic logs under `logs/`. Keep the Windows host audio
-settings and devices untouched during automated tests.
+## Current results
 
-See the [build guide](docs/BUILD.md), [development guide](docs/DEVELOPMENT.md),
-and [archived milestones](docs/history/port-log.md).
+- **Windows preview.4.** The local ZIP is `out/windows-release/BF2classicRecomp-v0.1.0-preview.4-Windows-x64.zip` (SHA-256 `BD55464B032051C711629557B570D0D61D67003636EA1252E6BE281238B89AB5`). The setup executable rejected an invalid image, imported the original disc into a clean installation, and launched the installed game before the final ABI refresh. The final runtime is identical across the Release build, ZIP, QA install, and development game directory (SHA-256 `DD92EAEAB9051AB9BA4BC5154782DB30A5B5F39A765D5CFA5418511E8F21D606`). D3D11 frame pacing and HUD timing run during normal launches. Per-draw profiling remains opt-in.
+- **Windows live overlay.** The expanded smoke run in `logs/overlay-smoke/run-w0z5sqjl/` captured all four tabs, a measured 59.4 FPS across five seconds at the 60 FPS cap, and persistence of Invert Y, volume, mute, and port offset. It checked guest Start suppression while open. Windows LAN windows were moved to the 1080p LG after the user requested that display.
+- **Native Linux.** Both the default SDL software build and the opt-in OpenGL CMake build compile, test, and install. Build instructions are in [docs/BUILD.md](docs/BUILD.md#native-opengl-preview). The OpenGL interpreter and JIT now read the vertex instruction layout exported by the runtime. The renderer uses a scratch texture unit for uploads and caches framebuffer attachments. The component fixture exercises indexed vertex draws and texture-stage binding in addition to visibility, depth, and texture sampling.
+- **Native Linux live tests.** The 4-tab overlay rendered and saved volume, mute, and port offset under Mesa llvmpipe. The RX 6650 XT through WSL's Mesa D3D12 renderer reached 2× Coruscant offline combat. Movement changed the player position and firing reduced ammunition. Combat HUD samples measured about 11–21 FPS in that environment. Use separate native CachyOS or Bazzite runs for hardware performance acceptance. Captures are in `logs/linux-gl-resume/`.
+- **System Link.** A Windows same-PC host reached Coruscant with each instance on a separate port range. The client session list stayed empty. On WSL, successful socket traces confirmed 101-byte host advertisements reached the client's discovery socket. The lobby stayed empty after correcting the XNKID System Link type. Direct IP reached the Xbox Live/GameSpy menu and ended with a session-unavailable message after declining account creation. Local diagnostics are in `logs/windows-release/preview4-lan/` and `~/bf2-port-qa/lan-key-fixed/` inside `BF2-Linux-Test`. Trace the guest path from successful `recvfrom` through its session-list insertion and check whether XNet QoS runs.
+- **EEPROM.** Factory setting IDs follow the nxdk guest ABI. Individual queries match the generated EEPROM block in the Windows and Linux fixtures. [nxdk kernel definitions](https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.h)
+- **Build and test coverage.** Windows passed 32 CTest cases across runtime, renderer, vertex shaders, audio, and EEPROM checks. Linux passed all 14 Makefile test invocations and all four OpenGL component cases on both Mesa llvmpipe and the WSL D3D12 backend. The desktop hub passed TypeScript checking, a production frontend build, Rust release compilation, and all 15 Rust tests. The setup Python tests passed 4/4.
+- **Release acceptance.** Physical controller play, listening acceptance, native hardware performance, System Link join, and RecompLauncher catalog installation remain open. The Windows tests ran with host audio output disabled. The local ZIP contains the setup and runtime files from the allowlist.
+
+## Incoming handoff snapshot
+
+- **Git state**: `HEAD` is `fa9ef18` (*Prepare RecompLauncher metadata and stabilize hub navigation*), with **60 modified** and **15 untracked** files uncommitted across Windows/D3D11, APU, kernel EEPROM, XNet/WinSock2 HLE, 4-tab overlay, desktop hub (`launcher/`), Windows release tooling, and the native Linux/OpenGL WIP port.
+- **Latest Windows binary vs. packaged ZIP (mismatch!)**:
+  - `bf2_recomp/build/Release/swbf2_recomp.exe` (`2026-11-29 02:56:19`, `43,004,416` bytes, SHA-256 `A2648A73F9BFDBAF452DF97460B80E5BF250275E373FB100257FF5C6D2CD0D59`) matches `out/map-diag-install/swbf2_recomp.exe` and contains the post-`preview.3` 3D HRTF + limiter/DC-blocker APU fixes.
+  - `out/windows-release/BF2classicRecomp-v0.1.0-preview.3-Windows-x64.zip` (`2026-11-29 00:54:40`, SHA-256 `EBF27AAE37575032375ACD51A56433F4672130BD5EA8AEF100960E660A83066C`) and `out/windows-release/QA clean install/swbf2_recomp.exe` still ship the **older `00:53:40` binary** (`43,003,904` bytes, SHA-256 `B259BB10C24AD69BCA9552150E4033DE323C472BA888A214BCABE086D3ADFFA0`).
+  - `bf2_recomp/game_files/swbf2_recomp.exe` (`2026-11-26 10:51:46`, SHA-256 `401ACCAF38BCE9F454792C2283A52B21D945E467B2498792B10EBDBCF3EDFB6A`) is **stale** because `bf2_recomp/build/CMakeCache.txt` has `BF2_COPY_TO_GAME_FILES:BOOL=OFF`.
+- **Two newly found Windows regressions/gaps during this assessment**:
+  1. **`world.frequency` / `0.0 FPS` HUD & broken `fps_limit` (`bf2_recomp/src/gpu_world.c:408-412`)**: `QueryPerformanceFrequency(&frequency)` is gated inside `if (getenv("RECOMP_RASTER_TIMING"))`. When `RECOMP_RASTER_TIMING` is unset (normal runs), `world.frequency == 0`, so `world_ticks()` returns `0`. That freezes the corner FPS HUD and Telemetry tab at `0.0 FPS | 0.0ms` (visibly confirmed in `logs/map-diag/clean_*_shots/present-*.bmp`), stops `show_fps=1` window-title FPS updates, silently bypasses `RECOMP_FPS_LIMIT` (`fps_limit`), and zeroes query `spin_deadline`.
+  2. **Stale `gpu_world` test binary & missing link stub (`bf2_recomp/tests/gpu_world/check.c`)**: `bf2_recomp/tests/gpu_world/build/Release/world-component.exe` was last built `2026-11-22` (before the `2026-11-26` `gpu_world.c` edits). Rebuilding it will fail to link until `bool overlay_hud_visible(void) { return false; }` is added to `bf2_recomp/tests/gpu_world/check.c`.
+
+## Audio & multi-map verification (`preview.3` + post-`preview.3` fixes)
+
+1. **`preview.3` EP DSP reset & feeder starvation fix (`00:53`)**:
+   - `tools/xboxrecomp/src/apu/apu_dsp.c` & `src/kernel/xbox_memory_layout.{h,c}`: sync `NV_PAPU_EPPMEM` (`0xFE85A000`) from `NV_PAPU_EPSADDR` scratch page 0 once `NV_PAPU_EPRST` releases EP DSP reset (satisfying XDK DirectSound's `0x00CCCCCC` canary check at `0xFE85A018` and eliminating the ~30 Hz `CMcpxAPU::Reset` 10 ms stall).
+   - `tools/xboxrecomp/src/apu/apu_core.c`: gate sequencer `sample_count` advances on `XCNTMODE != OFF` and elevate Windows `mcpx_apu_frame_thread` (`THREAD_PRIORITY_HIGHEST` + `timeBeginPeriod(1)`).
+   - Pre-packaging 339.90 s Coruscant verification (`logs/audio-verify/match.log`, `e4_combat.png`, `e6_end.png`): `0` short zero holes, `0` XAudio2 underruns, `0.0 ms` starvation, `trap_long=0`.
+2. **Post-`preview.3` 13-map diagnostic sweep & spatial/clipping fixes (`01:57–04:59`)**:
+   - Swept 13 maps (`death_star`, `geonosis`, `coruscant`, `kamino`, `mustafar`, `polis_massa`, `space_hoth`, `hoth`, `utapau`, `dagobah`, `mos_eisley`, `naboo`, `tantive`) + menus into `out/map-diag-install/` and `logs/map-diag/`.
+   - **Bugs caught**: `space_hoth.wav` clipped heavily (`19,212` L / `19,211` R samples at `+/-32767`, `pre_max=2.024/2.073`, DC `-409.7/-394.2`, `jumps12k=2`), `hoth.wav` clipped (`82` L / `59` R, `pre_max=1.158/1.121`), and other maps carried `+112..+224` / `-110` DC offsets. Code inspection found 3D voices collapsing onto Left (`(b % output_channels)` instead of `(b >> 1)` for `hrtf_submix` `{FL, BL, FR, BR}` slots `0..3`) and an early `break` in `hrtf_filter_set_target_params()` skipping ear-1 normalization.
+   - **Fixes landed in `tools/xboxrecomp/src/apu/` (`02:44–02:55`)**:
+     - `apu_vp.c`: route 3D voices (`v < MCPX_HW_MAX_3D_VOICES && output_channels == 2 && b < 4`) via `b >> 1` (`FL/BL -> L`, `FR/BR -> R`).
+     - `apu_state.h`: change `break` to `continue` in `hrtf_filter_set_target_params()`, and add per-instance `mcpx_ptr`, `dsp_3d_dc_in[2]`, `dsp_3d_dc_out[2]`, `dsp_3d_env`, `dsp_master_env`.
+     - `apu_dsp.c`: in speaker-role stereo mixdown, keep 2D bed (`0..5`) linear, apply a 12 Hz 1st-order DC blocker (`dc_r=0.9984f`) + stereo-linked soft compressor/limiter (`>0.45f`, 0.22 ratio capped at `0.68f`, ~120 ms release) to 3D HRTF bins (`6..9`), exclude wet aux/I3DL2 bins (`10..31`) from dry speaker summing, and apply a stereo-linked master peak limiter (`>0.95f`, ~100 ms release).
+     - `apu_core.c`: populate `d->mcpx_ptr = (uint8_t *)xbox_GetMcpxMemory()`.
+     - Updated `tests/apu_vp/test_main.c` and `tests/apu_mixdown/test_main.c`.
+   - **Post-fix evidence (`logs/map-diag/`)**:
+     - `_v2` diagnostic runs (`space_hoth_v2`, `hoth_v2`, `tantive_v2`, `coruscant_v2`): `clip_events=0` across all 4 (`space_hoth_v2` peak `13245/15150`, DC `-27.5/-21.0`).
+     - Clean `02:56:19` Release binary (`A2648A73...`, no `[MAP-DIAG]` print spam) verified at `04:56–04:59` (`clean_hoth`, `clean_space_hoth`, `clean_coruscant`, `99.26 s` WAVs + `clean_*_shots/` BMPs): **`0` clipped samples, `0` jumps `>12k`, DC `-37.3..-12.1`, clean `EP DSP P-RAM` sync, `40–67 FPS` in combat**, crisp 2× HD renders (except the `0.0 FPS` corner HUD bug noted above).
+     - `logs/overlay-smoke/run-l8wpm51r/` (`02:56:56–02:57:30`) also passed on the `02:56:19` binary (F1/Home, Enter suppression, INI persistence).
+
+## Uncommitted subsystems in the working tree (overview)
+
+- **Xbox EEPROM widescreen & factory settings (`tools/xboxrecomp/src/kernel/kernel_xbox.c`, `kernel_hal.c`)**: `XC_VIDEO` now sets `XC_VIDEO_FLAGS_60Hz | XC_VIDEO_FLAGS_HDTV_480p` plus `XC_VIDEO_FLAGS_WIDESCREEN` unless `RECOMP_ASPECT=4:3`, and `AvSendTVEncoderOption(AV_OPTION_QUERY_AVPACK)` mirrors `XC_VIDEO` so D3D8 `CreateDevice` aligns with EEPROM (note: supersedes the older `docs/history/port-log.md` warning when `AvSendTVEncoderOption` did not read `XC_VIDEO`; verified booting across all 13 maps). Also implements `0x100..0x104` factory keys and `0xFFFF` (`XC_MAX_ALL`).
+- **XNet / WinSock2 / XOnline HLE (`bf2_recomp/src/xnet_hle.{h,c}`, `xnet_hle_guest.c`, `tests/check_xnet_hle.c`, `recomp_manual.c`, `recomp_0075.c`, `recomp_0078.c`, `main.c`)**: Bridges statically-linked Xbox XNet/WinSock/XOnline calls to host sockets, forwards `/connect` & `/name` via `RECOMP_CMDLINE`, and supports multi-instance `net_port_base` offsets (`0/+1000/+2000/+3000`). Unit test passes; **live 2-instance LAN/System Link play is still untested**.
+- **Expanded 4-tab F1/Home overlay & corner FPS HUD (`bf2_recomp/src/overlay_menu.{h,c}`, `overlay_config.{h,c}`, `bf2_recomp.ini`, `docs/CONTROLS.md`)**: Adds `16:10` aspect, always-on corner FPS HUD when `show_fps=1`, **Audio/Sys** tab (software master volume + mute + telemetry), **Network** tab (loopback port offset + live XNet HLE stats), and `[ RESET DEFAULTS ]`. Unit tests pass; live UI smoke (`check_overlay_live.py`) checks Display tab/F1/Home/persistence, **not** interactive Audio/Network tab controls.
+- **Desktop Hub (`launcher/`)**: Updated `server.ts`, `src-tauri/` (`config_manager.rs`, `net_browser.rs`, `process_runner.rs`, `lib.rs`, tests), and TypeScript UI tabs for Audio/Network INI keys, LAN server browser / XNet beacon parsing, and windowed/launch args. `launcher/dist/` (`2026-11-28 10:19`) and `swbf2_launcher.exe` (`10:20`) were built from current edits; `tsc --noEmit` and `cargo test` (`15/15`) pass.
+- **Windows release & graphical setup (`tools/{windows_setup,build_windows_release,test_windows_setup}.py`, `docs/WINDOWS_QUICKSTART.md`, `recomplauncher.json`, `docs/RELEASE.md`)**: `Play Battlefront II.exe` (PyInstaller + Tkinter) validated invalid/valid ISOs in `preview.3` tests, and `tools/test_windows_setup.py` passes (`4/4`). `docs/RELEASE.md` still describes `preview.3` (`10/10` CTest suites) and needs refreshing alongside the next preview build; RecompLauncher catalog/Easy Setup integration still needs testing inside RecompLauncher itself.
+- **Native Linux x86-64 / OpenGL 4.3+ Core (`bf2_recomp/Makefile`, `gpu_world_gl.c`, `gpu_shader_jit_gl.{h,c}`, `gpu_resolve_gl.c`, `fb_present_sdl.c`, `mkb_input.*`, `mmio_decode_x86_64.h`)**:
+  - `out/build-linux/` (`2026-11-28 21:23`, `logs/cachyos/gl-smoke.log`) predates the `2026-11-29 02:44–02:55` APU fixes and has **not** been rebuilt on Linux since.
+  - On CachyOS (RX 6650 XT, Clang 23 + lld), `gl-smoke.log` initialized OpenGL 4.6 (`1280x960`, `1452.77 fps`), **but captured a black `present-12167.bmp` (`1280x656`)**. Note: `init_world()` in `gpu_world_gl.c:1049` already calls `glDisable(GL_CULL_FACE)` (and nothing enables it), so the black capture is elsewhere (`draw_world`/`bind_targets`/`present_world`/FBO/surface matching or post-FMV timing).
+  - `overlay_menu.{h,c}` is still D3D11-only (`gpu_world_gl.c:48,2613` calls a weak no-op `overlay_render_gl` stub).
+  - `bf2_recomp/Makefile` omits `xbox_apu_vp`, `apu_dsp_ack`, and `check_overlay_widgets`. `bf2_recomp/CMakeLists.txt` still puts `overlay_menu.c`/`overlay_draw.c` under `if(WIN32)` and lacks Linux OpenGL targets.
+- **Proton / Wine**: Older `wine-11.22` smoke on CachyOS (`logs/cachyos/wine-run2.log`) logged `1343.67 fps (13438 flips)` at `res_scale=2`; full hardware playthrough remains pending.
+
+## Verified test snapshot (run 2026-11-29 ~05:51–05:54 NZDT)
+
+| Suite / Check | Result | Notes |
+| --- | --- | --- |
+| `ctest --test-dir bf2_recomp/build -C Release` | **5/5 PASS** | `check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets` (`check_overlay_draw.exe` built `11-28`, others `11-29 00:20`) |
+| `ctest` in `out/windows-release/tests/*` (`-C Release`) | **17/17 PASS** | `adpcm-decode` (1), `apu-dsp-ack` (1), `apu-mixdown` (2), `apu-monitor` (3), `apu-vp` (1), `apu-wav` (8), `xaudio2` (1; `xaudio2_test.exe` built `11-28`, others `11-29 02:56–02:59`) |
+| `ctest --test-dir bf2_recomp/tests/gpu_world/build -C Release` | **7/7 PASS** | Ran on stale `2026-11-22` `world-component.exe` (needs `overlay_hud_visible` stub before rebuild) |
+| `ctest --test-dir bf2_recomp/tests/gpu_vsh/build -C Release` | **2/2 PASS** | Built `2026-11-18` (`gpu-vsh-regression`, `gpu-gather-regression`) |
+| `out/windows-release/tools/Scripts/python.exe -m unittest tools/test_windows_setup.py` | **4/4 PASS** | Current setup validation tests |
+| `cargo test --manifest-path launcher/src-tauri/Cargo.toml` | **15/15 PASS** | Unit + archive extractor + config + mod scanner + net browser + process runner |
+| `npm --prefix launcher run lint` | **PASS** | `tsc --noEmit` exited 0 |
+
+See [docs/BUILD.md](docs/BUILD.md), [docs/CONTROLS.md](docs/CONTROLS.md), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/RELEASE.md](docs/RELEASE.md), and [docs/history/port-log.md](docs/history/port-log.md).
