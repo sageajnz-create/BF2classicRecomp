@@ -81,7 +81,16 @@ cmake --install out/build-linux-gl --prefix "$PWD/out/swbf2-linux-gl"
 
 Launch from the staged directory with your extracted disc files. F1 or Home
 opens the in-game settings overlay. Set `RECOMP_GPU_WORLD=0` before launch to
-use the SDL software presenter with the same build. The standalone renderer
+use the SDL software presenter with the same build. On Ubuntu 24.04, install
+`cmake build-essential pkg-config libsdl2-dev libepoxy-dev libssl-dev` before
+configuring, and verify the standalone Makefile tests with `make -C bf2_recomp BUILD_DIR=../out/build-cachyos-gl test`.
+
+For multiplayer on non-root Linux, default `net_port_base=0` automatically
+falls back from `<1024` UDP sockets to Game UDP `16000` / Disc UDP `16001` with
+the System Link beacon on `3658`. Set `net_port_base=1000` (in a second
+instance's `bf2_recomp.ini` or `RECOMP_NET_PORT_BASE=1000`) when running two
+instances on one machine, or pass `-connect <ip>` / `-connect <ip>:<port>`
+(optionally `-name Callsign`) for Direct IP joins. The standalone renderer
 tests require a display session and an OpenGL context. On a headless Linux
 machine with Mesa, run them with `xvfb-run`.
 

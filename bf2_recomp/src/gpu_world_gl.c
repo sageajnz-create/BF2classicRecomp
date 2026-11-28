@@ -283,11 +283,15 @@ static int64_t world_ticks_ns(void)
 
 static uint32_t world_res_scale(void)
 {
-    const char *e = getenv("RECOMP_RES_SCALE");
-    int s = (e && *e) ? atoi(e) : 2;
-    if (s < 1) s = 1;
-    if (s > 4) s = 4;
-    return (uint32_t)s;
+    static int s_scale = -1;
+    if (s_scale < 0) {
+        const char *e = getenv("RECOMP_RES_SCALE");
+        int s = (e && *e) ? atoi(e) : 2;
+        if (s < 1) s = 1;
+        if (s > 4) s = 4;
+        s_scale = s;
+    }
+    return (uint32_t)s_scale;
 }
 
 static uint32_t surface_scale(uint32_t width, uint32_t height)
@@ -837,7 +841,7 @@ static const char *SRC_PRESENT_CAS_PS =
  * Ring-buffer / State / Surface Helpers
  * ============================================================================ */
 
-static int update_ssbo_ring(RingSsbo *rb, uint32_t count, uint32_t stride,
+static int update_ssbo_ring(RingSsbo *rb, GLuint binding, uint32_t count, uint32_t stride,
                             const void *data, uint32_t *out_base)
 {
     uint32_t alloc_count = count ? count : 1u;
@@ -848,7 +852,8 @@ static int update_ssbo_ring(RingSsbo *rb, uint32_t count, uint32_t stride,
         uint32_t cap = rb->capacity ? rb->capacity * 2u : 1024u;
         if (cap < alloc_count) cap = alloc_count;
         glGenBuffers(1, &rb->buf);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, rb->buf);
+        /* Indexed Base bindings follow the buffer through later storage changes. */
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, rb->buf);
         glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)cap * stride, NULL, GL_STREAM_DRAW);
         rb->capacity = cap;
         rb->stride = stride;
@@ -1155,18 +1160,12 @@ static int init_world(void)
     world.ssbo_defaults.shadow = s_shadow_vsh_defaults;
     world.ssbo_defaults.shadow_size = sizeof s_shadow_vsh_defaults;
 
-    update_ssbo_ring(&world.ssbo_ins, 262144, 4, NULL, NULL);
-    update_ssbo_ring(&world.ssbo_const, 65536, 16, NULL, NULL);
-    update_ssbo_ring(&world.ssbo_words, 4194304, 4, NULL, NULL);
-    update_ssbo_ring(&world.ssbo_attrs, 16384, 16, NULL, NULL);
-    update_ssbo_ring(&world.ssbo_defaults, 16384, 16, NULL, NULL);
+    update_ssbo_ring(&world.ssbo_ins, 0, 262144, 4, NULL, NULL);
+    update_ssbo_ring(&world.ssbo_const, 1, 65536, 16, NULL, NULL);
+    update_ssbo_ring(&world.ssbo_words, 2, 4194304, 4, NULL, NULL);
+    update_ssbo_ring(&world.ssbo_attrs, 3, 16384, 16, NULL, NULL);
+    update_ssbo_ring(&world.ssbo_defaults, 4, 16384, 16, NULL, NULL);
     upload_indices(65536, NULL, NULL);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, world.ssbo_ins.buf);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, world.ssbo_const.buf);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, world.ssbo_words.buf);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, world.ssbo_attrs.buf);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, world.ssbo_defaults.buf);
 
     glGenBuffers(1, &world.vis_ssbo);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, world.vis_ssbo);
@@ -2403,28 +2402,23 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
 
     uint32_t ins_base = 0, const_base = 0, words_base = 0, attrs_base = 0, defaults_base = 0, start_index = 0;
     if (!jit_vs) {
-        if (!update_ssbo_ring(&world.ssbo_ins, draw->instruction_count * NV2A_VSH_GPU_INST_STRIDE,
+        if (!update_ssbo_ring(&world.ssbo_ins, 0, draw->instruction_count * NV2A_VSH_GPU_INST_STRIDE,
                               sizeof(uint32_t), draw->instructions, &ins_base))
             return 0;
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, world.ssbo_ins.buf);
     }
     if (draw->const_revision && draw->const_revision == world.last_const_rev && world.ssbo_const.buf) {
         const_base = world.ssbo_const.last_base;
     } else {
-        if (!update_ssbo_ring(&world.ssbo_const, draw->constant_count, 16u, draw->constants, &const_base))
+        if (!update_ssbo_ring(&world.ssbo_const, 1, draw->constant_count, 16u, draw->constants, &const_base))
             return 0;
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, world.ssbo_const.buf);
         world.last_const_rev = draw->const_revision;
     }
-    if (!update_ssbo_ring(&world.ssbo_words, (draw->vertex_bytes + 3u) / 4u, 4u, draw->vertex_words, &words_base))
+    if (!update_ssbo_ring(&world.ssbo_words, 2, (draw->vertex_bytes + 3u) / 4u, 4u, draw->vertex_words, &words_base))
         return 0;
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, world.ssbo_words.buf);
-    if (!update_ssbo_ring(&world.ssbo_attrs, 16u, 16u, draw->attributes, &attrs_base))
+    if (!update_ssbo_ring(&world.ssbo_attrs, 3, 16u, 16u, draw->attributes, &attrs_base))
         return 0;
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, world.ssbo_attrs.buf);
-    if (!update_ssbo_ring(&world.ssbo_defaults, 16u, 16u, draw->attribute_defaults, &defaults_base))
+    if (!update_ssbo_ring(&world.ssbo_defaults, 4, 16u, 16u, draw->attribute_defaults, &defaults_base))
         return 0;
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, world.ssbo_defaults.buf);
     if (!upload_indices(draw->index_count, draw->indices, &start_index))
         return 0;
 

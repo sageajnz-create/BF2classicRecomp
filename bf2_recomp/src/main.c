@@ -450,8 +450,8 @@ static void configure_runtime(void)
     /* Load user bf2_recomp.ini before compiled defaults (caller env vars take highest priority) */
     load_recomp_ini();
 
-    /* Forward -connect / -name into RECOMP_CMDLINE (Xbox LaunchDataPage) so SWBF2's
-     * native ScriptCB_IsCmdlineJoinPending / ScriptCB_BeginJoinIP receives them cleanly. */
+    /* Only populate the guest launch data for a Direct IP join. A standalone
+     * /name makes the guest try to load the player name as a mission. */
     {
         const char *existing_cmd = getenv("RECOMP_CMDLINE");
         if (!existing_cmd || !*existing_cmd) {
@@ -476,12 +476,10 @@ static void configure_runtime(void)
                     pos += (size_t)snprintf(built_cmd + pos, sizeof built_cmd - pos,
                                             "/connect %s", cip);
                 }
-            }
-            if (pname && *pname && pos + 16 < sizeof built_cmd) {
-                snprintf(built_cmd + pos, sizeof built_cmd - pos,
-                         "%s/name %s", pos ? " " : "", pname);
-            }
-            if (built_cmd[0]) {
+                if (pname && *pname && pos + 16 < sizeof built_cmd) {
+                    snprintf(built_cmd + pos, sizeof built_cmd - pos,
+                             " /name %s", pname);
+                }
                 set_env_if_unset("RECOMP_CMDLINE", built_cmd);
             }
         }

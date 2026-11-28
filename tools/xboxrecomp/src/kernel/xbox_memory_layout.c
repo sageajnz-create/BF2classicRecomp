@@ -412,6 +412,7 @@ static size_t xbox_TiledApertureSize(void)
 }
 
 static HANDLE g_nv2a_ack_thread = NULL;
+static SRWLOCK g_nv2a_ack_lock = SRWLOCK_INIT;
 static volatile LONG g_nv2a_ack_stop = 0;
 
 /*
@@ -1739,6 +1740,7 @@ static void xbox_Nv2aAckStart(void)
 {
     dsp_ack_init();
     poke_init();
+    AcquireSRWLockExclusive(&g_nv2a_ack_lock);
     g_nv2a_ack_stop = 0;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
@@ -1757,6 +1759,7 @@ static void xbox_Nv2aAckStart(void)
                                 " waiting for the pass (RECOMP_PB_KICK_ACK)\n");
         }
     }
+    ReleaseSRWLockExclusive(&g_nv2a_ack_lock);
 }
 
 /* Separate allocation for Xbox kernel address space (0x80010000+).
@@ -3760,18 +3763,32 @@ void xbox_ProtectMirrorsForDebug(void)
             n, XBOX_NUM_MIRRORS);
 }
 
-void xbox_MemoryLayoutShutdown(void)
+int xbox_Nv2aAckStop(void)
 {
-    if (g_kernel_memory) {
-        VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
-        g_kernel_memory = NULL;
-    }
+    int stopped = 1;
+    AcquireSRWLockExclusive(&g_nv2a_ack_lock);
     if (g_nv2a_ack_thread) {
         InterlockedExchange(&g_nv2a_kick_ack_stop, 1);
         InterlockedExchange(&g_nv2a_ack_stop, 1);
-        WaitForSingleObject(g_nv2a_ack_thread, 1000);
-        CloseHandle(g_nv2a_ack_thread);
-        g_nv2a_ack_thread = NULL;
+        stopped = WaitForSingleObject(g_nv2a_ack_thread, 1000) == WAIT_OBJECT_0;
+        if (stopped) {
+            CloseHandle(g_nv2a_ack_thread);
+            g_nv2a_ack_thread = NULL;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_nv2a_ack_lock);
+    return stopped;
+}
+
+void xbox_MemoryLayoutShutdown(void)
+{
+    if (!xbox_Nv2aAckStop()) {
+        fprintf(stderr, "  [MEM] NV2A worker did not stop before memory teardown\n");
+        return;
+    }
+    if (g_kernel_memory) {
+        VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
+        g_kernel_memory = NULL;
     }
     if (g_nv2a_memory) {
         VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);

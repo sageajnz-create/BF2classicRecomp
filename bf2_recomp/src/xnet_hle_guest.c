@@ -510,3 +510,28 @@ void xnet_guest_sub_003BDAD5(void) /* XOnlineMatchSessionFindFromID(6 args) : re
     g_eax = 0x80004005u;
     g_esp += 28u;
 }
+
+/* Populate the 40-byte Direct IP NetAddr (36-byte XNADDR + 4-byte host-order port).
+ * Original default.xbe 0x002292C0 leaves out40[36..39] uninitialized after ntohs/htons,
+ * causing sub_0022F300 to send join packets to stack garbage ports instead of the host. */
+void xnet_guest_sub_002292C0(void)
+{
+    uint32_t sa_va = g_eax;
+    uint32_t out_va = MEM32(g_esp + 4u);
+    const uint8_t *sa = (const uint8_t *)guest_ptr_opt(sa_va);
+    uint8_t *out40 = (uint8_t *)guest_ptr_opt(out_va);
+    if (sa && out40) {
+        uint32_t in_addr_net = 0u;
+        uint16_t port_net = 0u;
+        memcpy(&in_addr_net, sa + 4, 4);
+        memcpy(&port_net, sa + 2, 2);
+        uint32_t port_host = (uint32_t)(((port_net & 0xFFu) << 8) | ((port_net >> 8) & 0xFFu));
+        memset(out40, 0, 40);
+        int32_t rc = xnet_hle_inaddr_to_xnaddr(in_addr_net, out40, NULL);
+        memcpy(out40 + 36, &port_host, 4);
+        g_eax = (uint32_t)rc;
+    } else {
+        g_eax = 0xFFFFFFFFu;
+    }
+    g_esp += 4u;
+}

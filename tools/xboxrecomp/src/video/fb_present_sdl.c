@@ -76,6 +76,7 @@ extern void overlay_prev_tab(void);
 #endif
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
+extern int xbox_Nv2aAckStop(void);
 
 #define FB_W 640u
 #define FB_H 480u
@@ -209,7 +210,7 @@ void *xbox_FramebufferWindowGetHwnd(void)
 
 int xbox_FramebufferWindowGetGL(void **out_win, void **out_ctx)
 {
-    if (!s_sdl_win || !s_gl_ctx)
+    if (!__atomic_load_n(&s_running, __ATOMIC_SEQ_CST) || !s_sdl_win || !s_gl_ctx)
         return 0;
     if (out_win) *out_win = (void *)s_sdl_win;
     if (out_ctx) *out_ctx = (void *)s_gl_ctx;
@@ -782,6 +783,14 @@ int xbox_HostWindowMain(int (*guest_main)(void))
     fprintf(stderr, "  [FBWIN] %s\n", quit ? "window closed" : "guest returned");
     fflush(stdout);
     fflush(stderr);
+
+    /* The NV2A thread owns the GL context. Wait until it stops submitting
+     * before destroying the context and window. If the driver is stuck,
+     * leave both resources to process teardown. */
+    if (quit && gl_ctx && !guest_done && !xbox_Nv2aAckStop()) {
+        fprintf(stderr, "  [FBWIN] NV2A worker did not stop before window teardown\n");
+        exit(0);
+    }
 
     s_sdl_win = NULL;
     s_gl_ctx = NULL;

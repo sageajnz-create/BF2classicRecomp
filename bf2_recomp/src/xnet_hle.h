@@ -121,6 +121,7 @@ DECLARE_XNET_GUEST_SHIM(003E08C0); /* WSAStartup */
 DECLARE_XNET_GUEST_SHIM(003E09AE); /* XNetCleanup / WSACleanup */
 DECLARE_XNET_GUEST_SHIM(003E0A3E); /* WSAGetLastError */
 DECLARE_XNET_GUEST_SHIM(003E12EA); /* htons / ntohs */
+DECLARE_XNET_GUEST_SHIM(002292C0); /* Direct IP sockaddr_in -> NetAddr (XNADDR + host port) */
 
 /* XOnline minimal clean HLE shims so online/matchmaking paths never crash or hang. */
 DECLARE_XNET_GUEST_SHIM(003BDFD7); /* XOnlineStartup */

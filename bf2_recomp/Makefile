@@ -33,8 +33,8 @@ INC_DIRS := \
 	-I../tools/xboxrecomp/src/input \
 	-I../tools/xboxrecomp/src/video
 
-HOST_CFLAGS := -std=gnu11 $(OPT) -fno-strict-aliasing -MMD -MP -pthread -Wall -Wextra -Wno-unused-parameter $(COMMON_DEFS) $(INC_DIRS) $(PKG_CFLAGS)
-GEN_CFLAGS  := -std=gnu11 $(OPT) -fno-strict-aliasing -pthread -w $(COMMON_DEFS) $(INC_DIRS)
+HOST_CFLAGS := -std=gnu11 $(OPT) -fno-strict-aliasing -fwrapv -MMD -MP -pthread -Wall -Wextra -Wno-unused-parameter $(COMMON_DEFS) $(INC_DIRS) $(PKG_CFLAGS)
+GEN_CFLAGS  := -std=gnu11 $(OPT) -fno-strict-aliasing -fwrapv -pthread -w $(COMMON_DEFS) $(INC_DIRS)
 LDFLAGS     := $(LDFLAGS_EXTRA) -pthread $(PKG_LIBS) -lm -ldl
 
 PLATFORM_SRCS := \

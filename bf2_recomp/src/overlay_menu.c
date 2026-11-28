@@ -797,10 +797,10 @@ static const OverlayBatch *build_overlay_batch(uint32_t screen_w, uint32_t scree
         snprintf(n2, sizeof(n2), "ADDRESS:   LAN IPv4: %s | Virtual XNADDR: %s",
                  net_status.local_ip_str[0] ? net_status.local_ip_str : "0.0.0.0",
                  net_status.virtual_ip_str[0] ? net_status.virtual_ip_str : "127.0.0.1");
-        snprintf(n3, sizeof(n3), "PORTS:     Game UDP: %u | VDP Voice: %u | Beacon: %u",
+        snprintf(n3, sizeof(n3), "PORTS:     Game UDP: %u | Disc UDP: %u | Beacon: %u",
                  net_status.bound_game_port ? net_status.bound_game_port : (uint16_t)(1000u + net_status.port_offset),
-                 (uint16_t)((net_status.bound_game_port ? net_status.bound_game_port : 1000u + net_status.port_offset) + 1u),
-                 net_status.bound_disc_port ? net_status.bound_disc_port : (uint16_t)(3658u + net_status.port_offset));
+                 net_status.bound_disc_port ? net_status.bound_disc_port : (uint16_t)(1001u + net_status.port_offset),
+                 (uint16_t)(3658u + net_status.port_offset));
         snprintf(n4, sizeof(n4), "XNET HLE:  %s | Sockets: %u | Peers: %u | Keys: %u",
                  net_status.initialized ? "ACTIVE" : "STANDBY",
                  net_status.active_sockets, net_status.peer_count, net_status.registered_keys);

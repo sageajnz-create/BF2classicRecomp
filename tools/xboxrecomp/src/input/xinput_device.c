@@ -100,6 +100,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             kb = xbox_InputKeyboardPoll(pState);
             if (mkb_merge(dwPort, pState))
                 g_controller_connected[dwPort] = TRUE;
+            if (overlay_is_open()) {
+                memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+            }
             if (kb || mkb_enabled())
                 return ERROR_SUCCESS;
         }

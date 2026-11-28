@@ -71,6 +71,7 @@
 #define XNET_FIONREAD      0x4004667Fu
 
 #define XNET_WSAEINTR      10004
+#define XNET_WSAEACCES     10013
 #define XNET_WSAEFAULT     10014
 #define XNET_WSAEINVAL     10022
 #define XNET_WSAEWOULDBLOCK 10035
@@ -93,6 +94,15 @@
 #define XNET_GET_XNADDR_STATIC   0x0008u
 #define XNET_GET_XNADDR_DHCP     0x0004u
 #define XNET_GET_XNADDR_ETHERNET 0x0020u
+
+/* Xbox XNet runs IPPROTO_VDP (254) in its own port namespace separate from UDP (17),
+ * notably both SWBF2 VDP (0x4AA9CC) and UDP discovery (0x51AF1C) bind port 1001 (+offset).
+ * Map explicit VDP ports [1..11999] onto [20001..31999], safely below OS ephemeral ranges. */
+#define XNET_VDP_PORT_DELTA      20000u
+#define XNET_VDP_PORT_MAX        25000u
+/* Deterministic fallback offset when non-root POSIX forbids binding UDP < 1024 (1000/1001 -> 16000/16001). */
+#define XNET_UNPRIV_PORT_OFFSET  15000u
+#define XNET_UNPRIV_PORT_BAND    100u
 #define XNET_GET_XNADDR_ONLINE   0x0040u
 
 typedef struct {
@@ -148,6 +158,7 @@ static struct {
     uint64_t       bytes_recv;
     uint16_t       bound_game_port;
     uint16_t       bound_disc_port;
+    int            unpriv_ports;
 
     int            qos_listening;
     uint8_t        qos_xnkid[8];
@@ -158,6 +169,10 @@ static struct {
     char           connect_target[64];
     char           player_name[64];
     char           session_name[64];
+    uint32_t       connect_ip;
+    uint16_t       connect_port;
+    int            connect_port_explicit;
+    uint16_t       connect_resolved_port;
 
     SOCKET         beacon_sock;
     uint16_t       beacon_port;
@@ -172,6 +187,20 @@ static struct {
 } g_xnet;
 
 /* Thread-safe locking helpers */
+static uint16_t xnet_to_native_port(int is_vdp, uint16_t guest_or_host_port)
+{
+    if (is_vdp && guest_or_host_port > 0 && guest_or_host_port < XNET_VDP_PORT_MAX)
+        return (uint16_t)(guest_or_host_port + XNET_VDP_PORT_DELTA);
+    return guest_or_host_port;
+}
+
+static uint16_t xnet_from_native_port(int is_vdp, uint16_t native_port)
+{
+    if (is_vdp && native_port > XNET_VDP_PORT_DELTA && native_port < (uint16_t)(XNET_VDP_PORT_DELTA + XNET_VDP_PORT_MAX))
+        return (uint16_t)(native_port - XNET_VDP_PORT_DELTA);
+    return native_port;
+}
+
 static void xnet_lock_init(void)
 {
     if (g_xnet.lock_ready) return;
@@ -214,6 +243,8 @@ static int xnet_map_native_error(void)
     switch (e) {
     case 0: return 0;
     case EINTR: return XNET_WSAEINTR;
+    case EACCES:
+    case EPERM: return XNET_WSAEACCES;
     case EFAULT: return XNET_WSAEFAULT;
     case EINVAL: return XNET_WSAEINVAL;
     case EAGAIN:
@@ -417,6 +448,38 @@ static void configure_native_udp_socket(SOCKET s)
 
 static void xnet_poll_beacon_locked(void);
 
+static uint16_t default_game_port_locked(void)
+{
+    if (g_xnet.bound_game_port != 0)
+        return g_xnet.bound_game_port;
+    if (g_xnet.port_offset == 0 && g_xnet.unpriv_ports)
+        return (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET);
+    return (uint16_t)(1000u + g_xnet.port_offset);
+}
+
+static int xnet_probe_unpriv_ports(void)
+{
+#ifdef _WIN32
+    return 0;
+#else
+    SOCKET ps = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (ps == INVALID_SOCKET)
+        return 0;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(1023u);
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    int unpriv = 0;
+    if (bind(ps, (const struct sockaddr *)&sa, sizeof sa) != 0 &&
+        (errno == EACCES || errno == EPERM)) {
+        unpriv = 1;
+    }
+    close(ps);
+    return unpriv;
+#endif
+}
+
 static void xnet_open_beacon_locked(void)
 {
     if (g_xnet.beacon_sock != INVALID_SOCKET)
@@ -484,8 +547,7 @@ static void xnet_poll_beacon_locked(void)
         if (r >= 4 && memcmp(buf, "SWBF", 4) == 0) {
             char ip_s[32];
             format_ipv4_net(g_xnet.local_ip, ip_s, sizeof ip_s);
-            uint16_t game_port = g_xnet.bound_game_port ? g_xnet.bound_game_port
-                                                        : (uint16_t)(1000u + g_xnet.port_offset);
+            uint16_t game_port = default_game_port_locked();
             const char *sname = g_xnet.session_name[0] ? g_xnet.session_name
                               : (g_xnet.player_name[0] ? g_xnet.player_name : "SWBF2 System Link");
             char escaped_name[192];
@@ -548,6 +610,7 @@ int xnet_hle_init(void)
         }
     }
 
+    g_xnet.unpriv_ports = xnet_probe_unpriv_ports();
     xnet_discover_interfaces();
 
     {
@@ -568,11 +631,18 @@ int xnet_hle_init(void)
     {
         const char *cip = getenv("RECOMP_CONNECT_IP");
         const char *cpt = getenv("RECOMP_CONNECT_PORT");
+        const char *cexp = getenv("RECOMP_CONNECT_PORT_EXPLICIT");
         if (cip && *cip) {
-            if (cpt && *cpt)
+            g_xnet.connect_ip = parse_ipv4_net(cip);
+            if (cpt && *cpt) {
+                long pv = strtol(cpt, NULL, 10);
+                if (pv > 0 && pv <= 65535)
+                    g_xnet.connect_port = (uint16_t)pv;
+                g_xnet.connect_port_explicit = (cexp && cexp[0] == '1') ? 1 : 0;
                 snprintf(g_xnet.connect_target, sizeof g_xnet.connect_target, "%s:%s", cip, cpt);
-            else
+            } else {
                 snprintf(g_xnet.connect_target, sizeof g_xnet.connect_target, "%s", cip);
+            }
         }
         const char *pname = getenv("RECOMP_PLAYER_NAME");
         if (pname && *pname)
@@ -622,6 +692,14 @@ void xnet_hle_shutdown(void)
     g_xnet.wsa_started = 0;
     g_xnet.bound_game_port = 0;
     g_xnet.bound_disc_port = 0;
+    g_xnet.unpriv_ports = 0;
+    g_xnet.connect_ip = 0;
+    g_xnet.connect_port = 0;
+    g_xnet.connect_port_explicit = 0;
+    g_xnet.connect_resolved_port = 0;
+    g_xnet.port_offset = 0;
+    g_xnet.virtual_ip = 0;
+    g_xnet.local_ip = 0;
     g_xnet.packets_sent = 0;
     g_xnet.packets_recv = 0;
     g_xnet.bytes_sent = 0;
@@ -642,6 +720,10 @@ void xnet_hle_configure(uint16_t port_offset, uint32_t bind_ip_net_order, uint32
         g_xnet.local_ip = bind_ip_net_order;
     if (virtual_ip_net_order != 0)
         g_xnet.virtual_ip = virtual_ip_net_order;
+    else if (port_offset > 0) {
+        uint8_t oct = (uint8_t)(2u + ((port_offset / 100u) % 240u));
+        g_xnet.virtual_ip = htonl(0x7F000000u | (uint32_t)oct);
+    }
     g_xnet.mac[5] = (uint8_t)(g_xnet.mac[5] ^ (port_offset & 0xFFu) ^ 0x5Au);
     xnet_unlock();
 }
@@ -654,7 +736,7 @@ void xnet_hle_get_status(XNetHleStatus *out)
     out->initialized = g_xnet.initialized;
     out->ina = g_xnet.virtual_ip ? g_xnet.virtual_ip : g_xnet.local_ip;
     out->ina_online = g_xnet.local_ip;
-    out->port_online = xnet_htons((uint16_t)(1000u + g_xnet.port_offset));
+    out->port_online = xnet_htons(default_game_port_locked());
     memcpy(out->mac, g_xnet.mac, 6);
     for (int i = 0; i < XNET_MAX_SOCKETS; i++)
         if (g_xnet.sockets[i].used) out->active_sockets++;
@@ -972,44 +1054,60 @@ int32_t xnet_hle_bind(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t name
     }
     SOCKET ns = slot->native;
     uint16_t offset = g_xnet.port_offset;
+    int is_vdp = slot->is_vdp;
 
-    /* For multi-instance same-PC operation, steer SWBF2's game bind loop away from
-     * instance #0's port range [1000..1000+offset), and translate the fixed 1001 discovery listener. */
-    if (offset > 0 && guest_port >= 1000u && guest_port != 1001u && guest_port < (uint16_t)(1000u + offset)) {
+    /* For multi-instance same-PC operation or unprivileged <1024 POSIX hosts, steer
+     * SWBF2's game bind loop to the open port band so advertised XNADDR / beacons match
+     * the actual bound UDP socket, while shifting fixed 1001 discovery directly. */
+    uint16_t min_offset = (offset > 0) ? offset : (g_xnet.unpriv_ports ? (uint16_t)XNET_UNPRIV_PORT_OFFSET : 0u);
+    if (min_offset > 0 && guest_port >= 1000u && guest_port != 1001u && guest_port < (uint16_t)(1000u + min_offset)) {
         g_xnet.last_error = XNET_WSAEADDRINUSE;
         xnet_unlock();
         return -1;
     }
 
     uint16_t host_port = guest_port;
-    if (offset > 0 && guest_port == 1001u && g_xnet.bound_disc_port == 0) {
-        /* Shift dedicated System Link discovery socket 1001 -> 1001 + offset while keeping 1001 SO_REUSEADDR free if desired. */
-        host_port = (uint16_t)(1001u + offset);
+    if (min_offset > 0 && !is_vdp && guest_port == 1001u && g_xnet.bound_disc_port == 0) {
+        /* Shift dedicated System Link UDP discovery socket 1001 -> 1001 + min_offset. */
+        host_port = (uint16_t)(1001u + min_offset);
     }
 
-    if (host_port == 1001u) {
+    if (!is_vdp && guest_port == 1001u) {
         int yes = 1;
         setsockopt(ns, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof yes);
     }
+    uint16_t bind_port = xnet_to_native_port(is_vdp, host_port);
 
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
-    sa.sin_port = htons(host_port);
+    sa.sin_port = htons(bind_port);
     sa.sin_addr.s_addr = guest_addr;
     xnet_unlock();
 
-    if (bind(ns, (const struct sockaddr *)&sa, sizeof sa) != 0) {
+    int bind_rc = bind(ns, (const struct sockaddr *)&sa, sizeof sa);
+#ifndef _WIN32
+    /* On non-root POSIX hosts, UDP ports < 1024 fail with EACCES/EPERM.
+     * Fall back deterministically (+XNET_UNPRIV_PORT_OFFSET: 1000->16000, 1001->16001)
+     * so default System Link (port_offset=0) binds without root privileges. */
+    if (bind_rc != 0 && (errno == EACCES || errno == EPERM) && !is_vdp &&
+        bind_port < 1024u && (uint32_t)bind_port + XNET_UNPRIV_PORT_OFFSET <= 65535u) {
+        struct sockaddr_in fb_sa = sa;
+        fb_sa.sin_port = htons((uint16_t)(bind_port + XNET_UNPRIV_PORT_OFFSET));
+        bind_rc = bind(ns, (const struct sockaddr *)&fb_sa, sizeof fb_sa);
+    }
+#endif
+    if (bind_rc != 0) {
         int err = xnet_map_native_error();
         xnet_hle_wsa_set_last_error(err);
         return -1;
     }
 
-    /* Record effective bound port. */
+    /* Record effective bound port (in logical UDP-equivalent port space, without VDP delta). */
     struct sockaddr_in actual;
     socklen_t alen = (socklen_t)sizeof actual;
     if (getsockname(ns, (struct sockaddr *)&actual, &alen) == 0) {
-        host_port = ntohs(actual.sin_port);
+        host_port = xnet_from_native_port(is_vdp, ntohs(actual.sin_port));
     }
 
     xnet_lock();
@@ -1017,9 +1115,9 @@ int32_t xnet_hle_bind(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t name
     if (slot) {
         slot->guest_bound_port = guest_port;
         slot->host_bound_port = host_port;
-        if (guest_port == 1001u && slot->broadcast)
+        if (!slot->is_vdp && guest_port == 1001u && slot->broadcast)
             g_xnet.bound_disc_port = host_port;
-        else if (!slot->is_vdp && guest_port >= 1000u && g_xnet.bound_game_port == 0)
+        else if (!slot->is_vdp && guest_port >= 1000u && guest_port != 1001u && g_xnet.bound_game_port == 0)
             g_xnet.bound_game_port = host_port;
     }
     g_xnet.last_error = 0;
@@ -1027,20 +1125,40 @@ int32_t xnet_hle_bind(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t name
     return 0;
 }
 
+static uint16_t effective_connect_port_locked(void)
+{
+    if (g_xnet.connect_port_explicit && g_xnet.connect_port != 0)
+        return g_xnet.connect_port;
+    if (g_xnet.connect_resolved_port != 0)
+        return g_xnet.connect_resolved_port;
+    return 1000u;
+}
+
 static uint32_t translate_dest_ip_port_locked(uint32_t in_ip_net, uint16_t in_port_host, uint16_t *out_port_host)
 {
-    *out_port_host = in_port_host;
-    if (in_ip_net == htonl(INADDR_LOOPBACK) && g_xnet.port_offset > 0 && in_port_host == 1001u) {
-        return htonl(INADDR_LOOPBACK);
+    uint16_t port = in_port_host;
+    uint32_t out_ip = in_ip_net;
+    uint16_t eff_cport = effective_connect_port_locked();
+
+    if (eff_cport >= 1024u && g_xnet.connect_ip != 0 && in_ip_net == g_xnet.connect_ip) {
+        if (port == 1000u) port = eff_cport;
+        else if (port == 1001u) port = (uint16_t)(eff_cport + 1u);
     }
+
     for (int i = 0; i < XNET_MAX_PEERS; i++) {
         if (g_xnet.peers[i].used && g_xnet.peers[i].virtual_ip == in_ip_net) {
-            if (g_xnet.peers[i].port_offset > 0 && in_port_host == 1001u)
-                *out_port_host = (uint16_t)(1001u + g_xnet.peers[i].port_offset);
-            return g_xnet.peers[i].real_ip;
+            if (g_xnet.peers[i].port_offset > 0 && port == 1001u)
+                port = (uint16_t)(1001u + g_xnet.peers[i].port_offset);
+            out_ip = g_xnet.peers[i].real_ip;
+            break;
         }
     }
-    return in_ip_net;
+
+    *out_port_host = port;
+    if (out_ip == htonl(INADDR_LOOPBACK) && g_xnet.port_offset > 0 && in_port_host == 1001u) {
+        return htonl(INADDR_LOOPBACK);
+    }
+    return out_ip;
 }
 
 int32_t xnet_hle_connect(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t namelen)
@@ -1061,6 +1179,7 @@ int32_t xnet_hle_connect(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t n
         return -1;
     }
     SOCKET ns = slot->native;
+    int is_vdp = slot->is_vdp;
     uint16_t tport = port;
     uint32_t tip = translate_dest_ip_port_locked(ip_net, port, &tport);
     slot->connected_ip = ip_net;
@@ -1084,7 +1203,7 @@ int32_t xnet_hle_connect(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t n
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
-    sa.sin_port = htons(tport);
+    sa.sin_port = htons(xnet_to_native_port(is_vdp, tport));
     sa.sin_addr.s_addr = tip;
     if (connect(ns, (const struct sockaddr *)&sa, sizeof sa) != 0) {
         int err = xnet_map_native_error();
@@ -1097,7 +1216,7 @@ int32_t xnet_hle_connect(uint32_t s, const uint8_t *sockaddr_in_bytes, int32_t n
     return 0;
 }
 
-static int32_t fanout_broadcast_locked(SOCKET ns, const void *buf, int32_t len, int32_t flags,
+static int32_t fanout_broadcast_locked(SOCKET ns, int is_vdp, const void *buf, int32_t len, int32_t flags,
                                        uint16_t dest_port, uint16_t own_disc_port)
 {
     int sent_any = -1;
@@ -1109,19 +1228,41 @@ static int32_t fanout_broadcast_locked(SOCKET ns, const void *buf, int32_t len, 
         dst.sin_addr.s_addr = bip;
 
         if (bip == htonl(0x7F000001u) && dest_port == 1001u) {
-            /* Forward LAN System Link beacons across local multi-instance offsets as well. */
-            const uint16_t cand_ports[] = { 1001u, 2001u, 3001u, 4001u };
-            for (size_t c = 0; c < sizeof cand_ports / sizeof cand_ports[0]; c++) {
+            /* Forward LAN System Link beacons across local multi-instance offsets and non-root fallback. */
+            uint16_t cand_ports[5 + XNET_MAX_PEERS];
+            size_t cand_count = 0;
+            const uint16_t defaults[5] = {
+                1001u, 2001u, 3001u, 4001u, (uint16_t)(1001u + XNET_UNPRIV_PORT_OFFSET)
+            };
+            for (size_t c = 0; c < 5; c++)
+                cand_ports[cand_count++] = defaults[c];
+            for (int pi = 0; pi < XNET_MAX_PEERS; pi++) {
+                if (!g_xnet.peers[pi].used || g_xnet.peers[pi].port_offset == 0) continue;
+                uint16_t pp = (uint16_t)(1001u + g_xnet.peers[pi].port_offset);
+                int dup = 0;
+                for (size_t c = 0; c < cand_count; c++) {
+                    if (cand_ports[c] == pp) { dup = 1; break; }
+                }
+                if (!dup && cand_count < sizeof cand_ports / sizeof cand_ports[0])
+                    cand_ports[cand_count++] = pp;
+            }
+            for (size_t c = 0; c < cand_count; c++) {
                 uint16_t p = cand_ports[c];
                 if (p == own_disc_port) continue;
-                dst.sin_port = htons(p);
+                dst.sin_port = htons(xnet_to_native_port(is_vdp, p));
                 int r = sendto(ns, (const char *)buf, len, flags, (const struct sockaddr *)&dst, sizeof dst);
                 if (r > 0 && sent_any < r) sent_any = r;
             }
         } else {
-            dst.sin_port = htons(dest_port);
+            dst.sin_port = htons(xnet_to_native_port(is_vdp, dest_port));
             int r = sendto(ns, (const char *)buf, len, flags, (const struct sockaddr *)&dst, sizeof dst);
             if (r > 0 && sent_any < r) sent_any = r;
+            if (!is_vdp && dest_port == 1001u) {
+                uint16_t alt_disc = (uint16_t)(1001u + XNET_UNPRIV_PORT_OFFSET);
+                dst.sin_port = htons(alt_disc);
+                r = sendto(ns, (const char *)buf, len, flags, (const struct sockaddr *)&dst, sizeof dst);
+                if (r > 0 && sent_any < r) sent_any = r;
+            }
         }
     }
     return sent_any;
@@ -1143,12 +1284,13 @@ int32_t xnet_hle_sendto(uint32_t s, const void *buf, int32_t len, int32_t flags,
         return -1;
     }
     SOCKET ns = slot->native;
+    int is_vdp = slot->is_vdp;
     uint16_t own_disc = g_xnet.bound_disc_port;
     xnet_poll_beacon_locked();
 
     if (!to_sa || tolen < 8) {
         if (slot->connected_bcast) {
-            int32_t r = fanout_broadcast_locked(ns, buf, len, flags, slot->connected_port, own_disc);
+            int32_t r = fanout_broadcast_locked(ns, is_vdp, buf, len, flags, slot->connected_port, own_disc);
             if (r >= 0) {
                 g_xnet.packets_sent++;
                 g_xnet.bytes_sent += (uint64_t)r;
@@ -1183,7 +1325,7 @@ int32_t xnet_hle_sendto(uint32_t s, const void *buf, int32_t len, int32_t flags,
             setsockopt(ns, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes);
             slot->broadcast = 1;
         }
-        int32_t r = fanout_broadcast_locked(ns, buf, len, flags, dest_port, own_disc);
+        int32_t r = fanout_broadcast_locked(ns, is_vdp, buf, len, flags, dest_port, own_disc);
         if (r >= 0) {
             g_xnet.packets_sent++;
             g_xnet.bytes_sent += (uint64_t)r;
@@ -1197,15 +1339,31 @@ int32_t xnet_hle_sendto(uint32_t s, const void *buf, int32_t len, int32_t flags,
 
     uint16_t tport = dest_port;
     uint32_t tip = translate_dest_ip_port_locked(dest_ip, dest_port, &tport);
+    uint16_t unpriv_probe_port = 0;
+    if (!is_vdp && g_xnet.connect_ip != 0 && !g_xnet.connect_port_explicit &&
+        g_xnet.connect_resolved_port == 0 && dest_ip == g_xnet.connect_ip &&
+        (tport == 1000u || tport == 1001u)) {
+        uint16_t cand = (uint16_t)(tport + XNET_UNPRIV_PORT_OFFSET);
+        int local_target = (tip == htonl(INADDR_LOOPBACK)) ||
+                           (g_xnet.local_ip != 0 && tip == g_xnet.local_ip);
+        if (!local_target || (cand != g_xnet.bound_game_port && cand != g_xnet.bound_disc_port))
+            unpriv_probe_port = cand;
+    }
     xnet_unlock();
 
     struct sockaddr_in dst;
     memset(&dst, 0, sizeof dst);
     dst.sin_family = AF_INET;
-    dst.sin_port = htons(tport);
+    dst.sin_port = htons(xnet_to_native_port(is_vdp, tport));
     dst.sin_addr.s_addr = tip;
 
     int r = sendto(ns, (const char *)buf, len, flags, (const struct sockaddr *)&dst, sizeof dst);
+    if (unpriv_probe_port != 0) {
+        struct sockaddr_in dst2 = dst;
+        dst2.sin_port = htons(unpriv_probe_port);
+        int r2 = sendto(ns, (const char *)buf, len, flags, (const struct sockaddr *)&dst2, sizeof dst2);
+        if (r < 0 && r2 >= 0) r = r2;
+    }
     if (r < 0) {
         xnet_hle_wsa_set_last_error(xnet_map_native_error());
         return -1;
@@ -1224,20 +1382,131 @@ int32_t xnet_hle_send(uint32_t s, const void *buf, int32_t len, int32_t flags)
     return xnet_hle_sendto(s, buf, len, flags, NULL, 0);
 }
 
-static uint32_t map_remote_source_ip_locked(uint32_t real_ip_net, uint16_t real_port_host)
+static int is_self_port_locked(uint16_t port_host)
 {
-    uint32_t local_id = g_xnet.virtual_ip ? g_xnet.virtual_ip : g_xnet.local_ip;
-    if (real_ip_net == htonl(INADDR_LOOPBACK) && real_port_host != 0) {
-        /* Keep loopback peers distinct if they use a non-zero offset (e.g. 2001/3001 vs 1001). */
-        for (int i = 0; i < XNET_MAX_PEERS; i++) {
-            if (g_xnet.peers[i].used && g_xnet.peers[i].real_ip == real_ip_net) {
-                uint16_t off = g_xnet.peers[i].port_offset;
-                if ((off == 0 && real_port_host < 2000u) || (off > 0 && real_port_host >= 1000u + off))
-                    return g_xnet.peers[i].virtual_ip;
+    if (port_host == 0) return 0;
+    uint16_t my_off = g_xnet.port_offset;
+    if (port_host >= (uint16_t)(1000u + my_off) &&
+        port_host < (uint16_t)(1000u + my_off + 100u))
+        return 1;
+    if (my_off == 0 &&
+        ((g_xnet.bound_game_port >= 1000u && port_host == g_xnet.bound_game_port) ||
+         (g_xnet.bound_disc_port >= 1000u && port_host == g_xnet.bound_disc_port) ||
+         ((g_xnet.bound_game_port >= (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET) ||
+           g_xnet.bound_disc_port >= (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET)) &&
+          port_host >= (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET) &&
+          port_host < (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET + XNET_UNPRIV_PORT_BAND))))
+        return 1;
+    return 0;
+}
+
+static void record_connect_resolved_locked(uint16_t real_port_host)
+{
+    uint16_t resolved = real_port_host;
+    if (resolved == 1001u)
+        resolved = 1000u;
+    else if (resolved == (uint16_t)(1001u + XNET_UNPRIV_PORT_OFFSET))
+        resolved = (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET);
+    g_xnet.connect_resolved_port = resolved;
+    for (int i = 0; i < XNET_MAX_PEERS; i++) {
+        if (g_xnet.peers[i].used && g_xnet.peers[i].virtual_ip == g_xnet.connect_ip) {
+            g_xnet.peers[i].port_offset = (resolved >= 1000u) ? (uint16_t)(resolved - 1000u) : 0u;
+            if (g_xnet.connect_port_explicit) {
+                g_xnet.peers[i].xnaddr[8] = (uint8_t)((resolved >> 8) & 0xFFu);
+                g_xnet.peers[i].xnaddr[9] = (uint8_t)(resolved & 0xFFu);
             }
         }
     }
-    (void)local_id;
+}
+
+static uint32_t map_remote_source_ip_locked(uint32_t real_ip_net, uint16_t real_port_host)
+{
+    uint32_t local_id = g_xnet.virtual_ip ? g_xnet.virtual_ip : g_xnet.local_ip;
+    int is_local_host_src = (real_ip_net == htonl(INADDR_LOOPBACK)) ||
+                            (g_xnet.local_ip != 0 && real_ip_net == g_xnet.local_ip);
+    if (g_xnet.connect_ip != 0 && real_port_host != 0) {
+        uint16_t target_port = effective_connect_port_locked();
+        int ip_matches = (real_ip_net == g_xnet.connect_ip) ||
+                         (is_local_host_src &&
+                          (g_xnet.connect_ip == htonl(INADDR_LOOPBACK) ||
+                           (g_xnet.local_ip != 0 && g_xnet.connect_ip == g_xnet.local_ip)));
+        int not_self_port = !is_local_host_src || !is_self_port_locked(real_port_host);
+        int unpriv_match = (real_port_host >= (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET) &&
+                            real_port_host < (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET + XNET_UNPRIV_PORT_BAND));
+        if (ip_matches && not_self_port &&
+            (real_port_host == target_port ||
+             real_port_host == (uint16_t)(target_port + 1u) ||
+             (!g_xnet.connect_port_explicit &&
+              ((real_port_host >= 1000u && real_port_host < 11000u) || unpriv_match)))) {
+            if (!g_xnet.connect_port_explicit && g_xnet.connect_resolved_port == 0)
+                record_connect_resolved_locked(real_port_host);
+            return g_xnet.connect_ip;
+        }
+    }
+    if (is_local_host_src && real_port_host != 0) {
+        int free_idx = -1;
+        /* Keep same-machine peers distinct by matching each peer's own [1000+off .. 1100+off) band. */
+        for (int i = 0; i < XNET_MAX_PEERS; i++) {
+            if (!g_xnet.peers[i].used) {
+                if (free_idx < 0) free_idx = i;
+                continue;
+            }
+            if (g_xnet.peers[i].real_ip == real_ip_net ||
+                g_xnet.peers[i].real_ip == htonl(INADDR_LOOPBACK) ||
+                (g_xnet.local_ip != 0 && g_xnet.peers[i].real_ip == g_xnet.local_ip)) {
+                uint16_t off = g_xnet.peers[i].port_offset;
+                if (real_port_host >= (uint16_t)(1000u + off) &&
+                    real_port_host < (uint16_t)(1000u + off + 100u)) {
+                    return g_xnet.peers[i].virtual_ip;
+                }
+            }
+        }
+        /* First incoming packet from another local PortOffset or non-root fallback instance before XNetXnAddrToInAddr:
+         * synthesize a deterministic distinct virtual peer IP so host/client never alias to self. */
+        uint16_t band = 0;
+        int matched_band = 0;
+        if (real_port_host >= 1000u && real_port_host < 11000u) {
+            band = (uint16_t)(((real_port_host - 1000u) / 1000u) * 1000u);
+            matched_band = (real_port_host >= (uint16_t)(1000u + band) &&
+                            real_port_host < (uint16_t)(1000u + band + 100u));
+        } else if (real_port_host >= (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET) &&
+                   real_port_host < (uint16_t)(1000u + XNET_UNPRIV_PORT_OFFSET + XNET_UNPRIV_PORT_BAND)) {
+            band = XNET_UNPRIV_PORT_OFFSET;
+            matched_band = 1;
+        }
+        if (matched_band && !is_self_port_locked(real_port_host)) {
+            uint32_t syn_vip = (band == 0 || band == XNET_UNPRIV_PORT_OFFSET)
+                ? htonl(INADDR_LOOPBACK)
+                : htonl(0x7F000000u | (uint32_t)(2u + ((band / 100u) % 240u)));
+            if (syn_vip == local_id)
+                syn_vip = htonl(0x7F000000u | (uint32_t)(240u - ((band / 1000u) % 200u)));
+            if (free_idx >= 0) {
+                uint8_t syn[36];
+                uint16_t p = (uint16_t)(1000u + band);
+                memset(syn, 0, sizeof syn);
+                memcpy(syn + 0, &syn_vip, 4);
+                memcpy(syn + 4, &syn_vip, 4);
+                syn[8] = (uint8_t)((p >> 8) & 0xFFu);
+                syn[9] = (uint8_t)(p & 0xFFu);
+                syn[0x0A] = 0x04;
+                syn[0x0B] = 0x7C;
+                syn[0x0C] = 0x16;
+                syn[0x0D] = 0x75;
+                syn[0x0E] = 0xE2;
+                syn[0x0F] = (uint8_t)((band / 100u) & 0xFFu);
+                memcpy(syn + 0x10, syn + 0x0A, 6);
+                g_xnet.peers[free_idx].used = 1;
+                g_xnet.peers[free_idx].virtual_ip = syn_vip;
+                g_xnet.peers[free_idx].real_ip = htonl(INADDR_LOOPBACK);
+                g_xnet.peers[free_idx].port_offset = band;
+                memcpy(g_xnet.peers[free_idx].xnaddr, syn, 36);
+                if (g_xnet.keys[0].used)
+                    memcpy(g_xnet.peers[free_idx].xnkid, g_xnet.keys[0].xnkid, 8);
+                g_xnet.peers[free_idx].connect_status = XNET_CONNECT_CONNECTED;
+            }
+            return syn_vip;
+        }
+    }
     return real_ip_net;
 }
 
@@ -1252,6 +1521,7 @@ int32_t xnet_hle_recvfrom(uint32_t s, void *buf, int32_t len, int32_t flags,
         return -1;
     }
     SOCKET ns = slot->native;
+    int is_vdp = slot->is_vdp;
     xnet_poll_beacon_locked();
     xnet_unlock();
 
@@ -1270,8 +1540,20 @@ int32_t xnet_hle_recvfrom(uint32_t s, void *buf, int32_t len, int32_t flags,
 
     xnet_lock();
     if (from_sa && fromlen && *fromlen >= 16) {
-        uint16_t sport = ntohs(src.sin_port);
+        uint16_t sport = xnet_from_native_port(is_vdp, ntohs(src.sin_port));
         uint32_t mapped_ip = map_remote_source_ip_locked((uint32_t)src.sin_addr.s_addr, sport);
+        /* For implicit-port Direct IP (-connect <ip> without :port), SWBF2's peer state expects
+         * the default guest port (1000/1001) even when native traffic resolved to unpriv 16000/16001. */
+        if (g_xnet.connect_ip != 0 && !g_xnet.connect_port_explicit &&
+            g_xnet.connect_resolved_port != 0 && mapped_ip == g_xnet.connect_ip) {
+            /* SWBF2 Direct IP guest netcode defaults to port 1000 when no :port was supplied
+             * (cmdline_parser sets RECOMP_CONNECT_PORT="3074" as a fallback placeholder). */
+            uint16_t guest_cport = 1000u;
+            if (sport == g_xnet.connect_resolved_port)
+                sport = guest_cport;
+            else if (sport == (uint16_t)(g_xnet.connect_resolved_port + 1u))
+                sport = (uint16_t)(guest_cport + 1u);
+        }
         memset(from_sa, 0, 16);
         from_sa[0] = 2; /* AF_INET little-endian */
         from_sa[1] = 0;
@@ -1306,6 +1588,7 @@ int32_t xnet_hle_getsockname(uint32_t s, uint8_t *name_sa, int32_t *namelen)
         return -1;
     }
     SOCKET ns = slot->native;
+    int is_vdp = slot->is_vdp;
     uint16_t gport = slot->guest_bound_port;
     xnet_unlock();
 
@@ -1315,7 +1598,7 @@ int32_t xnet_hle_getsockname(uint32_t s, uint8_t *name_sa, int32_t *namelen)
         xnet_hle_wsa_set_last_error(xnet_map_native_error());
         return -1;
     }
-    uint16_t p = gport ? gport : ntohs(sa.sin_port);
+    uint16_t p = gport ? gport : xnet_from_native_port(is_vdp, ntohs(sa.sin_port));
     memset(name_sa, 0, 16);
     name_sa[0] = 2;
     name_sa[2] = (uint8_t)((p >> 8) & 0xFFu);
@@ -1405,7 +1688,7 @@ uint32_t xnet_hle_get_ethernet_link_status(void)
 static void fill_local_xnaddr_locked(uint8_t out36[36])
 {
     uint32_t ina = g_xnet.virtual_ip ? g_xnet.virtual_ip : g_xnet.local_ip;
-    uint16_t p = (uint16_t)(1000u + g_xnet.port_offset);
+    uint16_t p = default_game_port_locked();
     memset(out36, 0, 36);
     memcpy(out36 + 0x00, &ina, 4);
     memcpy(out36 + 0x04, &g_xnet.local_ip, 4);
@@ -1530,9 +1813,16 @@ int32_t xnet_hle_xnaddr_to_inaddr(const uint8_t xnaddr36[36], const uint8_t xnki
     uint32_t real_ip = peer_ina ? peer_ina : peer_online;
     uint16_t p_off = (peer_port > 1000u) ? (uint16_t)(peer_port - 1000u) : 0u;
 
-    /* Same-host multi-instance peer advertised with virtual 127.0.0.x -> route over 127.0.0.1. */
-    if ((ntohl(virtual_ip) & 0xFFFFFF00u) == 0x7F000000u && virtual_ip != htonl(INADDR_LOOPBACK)) {
+    /* Same-host multi-instance peer advertised with virtual 127.0.0.x or matching our LAN IP -> route over 127.0.0.1. */
+    if (((ntohl(virtual_ip) & 0xFFFFFF00u) == 0x7F000000u && virtual_ip != htonl(INADDR_LOOPBACK)) ||
+        (g_xnet.local_ip != 0 && real_ip == g_xnet.local_ip) ||
+        (g_xnet.local_ip != 0 && peer_online == g_xnet.local_ip)) {
         real_ip = htonl(INADDR_LOOPBACK);
+    }
+    if (virtual_ip == self_ina) {
+        virtual_ip = htonl(0x7F000000u | (uint32_t)(2u + ((p_off / 100u) % 240u)));
+        if (virtual_ip == self_ina)
+            virtual_ip = htonl(0x7F000000u | (uint32_t)(240u - (p_off / 1000u)));
     }
 
     int slot = -1;
@@ -1573,7 +1863,14 @@ int32_t xnet_hle_inaddr_to_xnaddr(uint32_t in_addr_net, uint8_t xnaddr36_out[36]
 
     xnet_lock();
     uint32_t self_ina = g_xnet.virtual_ip ? g_xnet.virtual_ip : g_xnet.local_ip;
-    if (in_addr_net == htonl(INADDR_LOOPBACK) || in_addr_net == self_ina) {
+    uint16_t target_port = effective_connect_port_locked();
+    uint16_t self_game_port = default_game_port_locked();
+    int ip_aliases_self = (in_addr_net == self_ina) ||
+                          (in_addr_net == htonl(INADDR_LOOPBACK) &&
+                           (g_xnet.port_offset == 0 || self_ina == htonl(INADDR_LOOPBACK)));
+    int is_connect_target = (g_xnet.connect_ip != 0 && in_addr_net == g_xnet.connect_ip &&
+                             (!ip_aliases_self || target_port != self_game_port));
+    if (!is_connect_target && ip_aliases_self) {
         if (xnaddr36_out) fill_local_xnaddr_locked(xnaddr36_out);
         if (xnkid8_out) {
             if (g_xnet.keys[0].used) memcpy(xnkid8_out, g_xnet.keys[0].xnkid, 8);
@@ -1606,12 +1903,20 @@ int32_t xnet_hle_inaddr_to_xnaddr(uint32_t in_addr_net, uint8_t xnaddr36_out[36]
     /* Auto-synthesize peer record on first incoming LAN / Direct IP datagram. */
     if (free_idx >= 0 && in_addr_net != 0) {
         uint8_t syn[36];
+        uint32_t h = ntohl(in_addr_net);
+        uint16_t p_off = ((h & 0xFFFFFF00u) == 0x7F000000u && h != INADDR_LOOPBACK && (h & 0xFFu) >= 2u)
+                       ? (uint16_t)(((h & 0xFFu) - 2u) * 100u)
+                       : 0u;
+        uint16_t p = (uint16_t)(1000u + p_off);
+        if (is_connect_target) {
+            p = g_xnet.connect_port_explicit ? target_port : 1000u;
+            p_off = (target_port >= 1000u) ? (uint16_t)(target_port - 1000u) : 0u;
+        }
         memset(syn, 0, sizeof syn);
         memcpy(syn + 0, &in_addr_net, 4);
         memcpy(syn + 4, &in_addr_net, 4);
-        syn[8] = 0x03; /* port 1000 */
-        syn[9] = 0xE8;
-        uint32_t h = ntohl(in_addr_net);
+        syn[8] = (uint8_t)((p >> 8) & 0xFFu);
+        syn[9] = (uint8_t)(p & 0xFFu);
         syn[0x0A] = 0x02;
         syn[0x0B] = 0x42;
         syn[0x0C] = (uint8_t)((h >> 24) & 0xFFu);
@@ -1622,7 +1927,9 @@ int32_t xnet_hle_inaddr_to_xnaddr(uint32_t in_addr_net, uint8_t xnaddr36_out[36]
 
         g_xnet.peers[free_idx].used = 1;
         g_xnet.peers[free_idx].virtual_ip = in_addr_net;
-        g_xnet.peers[free_idx].real_ip = ((h & 0xFFFFFF00u) == 0x7F000000u) ? htonl(INADDR_LOOPBACK) : in_addr_net;
+        g_xnet.peers[free_idx].real_ip = ((h & 0xFFFFFF00u) == 0x7F000000u || (g_xnet.local_ip != 0 && in_addr_net == g_xnet.local_ip))
+                                       ? htonl(INADDR_LOOPBACK) : in_addr_net;
+        g_xnet.peers[free_idx].port_offset = p_off;
         memcpy(g_xnet.peers[free_idx].xnaddr, syn, 36);
         if (g_xnet.keys[0].used)
             memcpy(g_xnet.peers[free_idx].xnkid, g_xnet.keys[0].xnkid, 8);

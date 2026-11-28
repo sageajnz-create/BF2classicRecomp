@@ -4,11 +4,11 @@
 
 | Target | Evidence | Release status |
 | --- | --- | --- |
-| Windows x64 | Local `v0.1.0-preview.4` adds the post-`preview.3` stereo audio fixes and restores render timing. The live overlay showed 59.4 FPS across a five-second window at the 60 FPS setting. All four tabs rendered and the test persisted input, volume, mute, and port offset. | Local release candidate. System Link joining, player listening, physical controller acceptance, and catalog installation are pending. |
-| Native Linux x64 | The OpenGL fix restored visible output under Mesa in WSL. The native overlay rendered all four tabs and saved the tested settings. Coruscant combat, movement and firing worked on the RX 6650 XT through WSL's D3D12-backed OpenGL. Renderer component tests passed on both llvmpipe and the GPU-backed driver. | Experimental OpenGL build. Native hardware visual and performance acceptance is pending. |
-| Proton and Wine | An older Wine/DXVK smoke test reached offline combat. The newer CachyOS log records flips during startup. | A complete hardware playthrough on the target configuration is pending. |
+| Windows x64 | Local `v0.1.0-preview.6` was rebuilt with the Direct IP, Network overlay, and NV2A shutdown changes. Windows Release passed 5/5 CTest checks, and the 12-entry package passed its integrity check. | Cross-machine physical LAN, live speaker check, physical controller, and catalog install remain pending. |
+| Native Linux x64 | Portable Ubuntu 24.04 OpenGL `v0.1.0-preview.6` tarball (`out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz`) passed 5/5 CTest and 14/14 Makefile checks (`glibc 2.38+`, `libSDL2`/`libepoxy` only). Verified on CachyOS (RX 6650 XT): clean-profile 2× Coruscant match through Defeat, crisp right-aligned Awards/Team Stats and team labels (`-fno-strict-aliasing -fwrapv`), profile reload, 1×–4× OpenGL, `RECOMP_GPU_WORLD=0` software fallback, SDL2 disk audio PCM, `F1`/`Home` overlay (`[RESTART]` resolution latch + MKB suppression), MKB input, clean `WM_DELETE_WINDOW` exit (`0`), System Link LAN, and Direct IP (`-connect 127.0.0.1` implicit & `:16000` explicit). | Release candidate ready on Linux x64 OpenGL. Cross-machine physical LAN, live speaker listening, physical controller, and Bazzite hardware acceptance remain pending. |
+| Proton and Wine | Preview.5 Windows runtime reached Coruscant combat through Proton CachyOS 11.0 SLR and DXVK (43.9 FPS at 1× / 43.3 FPS at 2×) and booted cleanly to 3D Coruscant (`draw #938400`) under Wine 11.23 with `RECOMP_AUDIO_NO_OUTPUT=1`. | Secondary compatibility path; Bazzite and full-match acceptance are pending. |
 
-The historical CachyOS flip counters measure presentation activity. Use frame timings from a real match to assess gameplay performance. See the [port handoff](../HANDOFF.md) and [port history](history/port-log.md) for earlier results.
+The CachyOS readings are from the renderer HUD during a scripted Coruscant combat sequence. The [port handoff](../HANDOFF.md) records frame times, window sizes, and run settings. See the [port history](history/port-log.md) for earlier results.
 
 The Windows desktop hub was checked in Edge and in its native WebView2 window. The native hub launched an isolated test executable, received its exit event, captured more than 4 MiB of process output, and displayed the expected 40-line log tail. The live runtime smoke verified F1 and Home, Enter suppression while the overlay was open, and settings persistence across restart. The local runtime evidence is under `logs/overlay-smoke/run-klhejvq2/`.
 
@@ -23,7 +23,7 @@ python -m venv out/windows-release/tools
 & out/windows-release/tools/Scripts/python.exe -m pip install -r tools/windows_requirements.txt
 & out/windows-release/tools/Scripts/python.exe tools/build_windows_release.py `
   --runtime bf2_recomp/build/Release/swbf2_recomp.exe `
-  --vc-runtime $vcRuntime --version v0.1.0-preview.4
+  --vc-runtime $vcRuntime --version v0.1.0-preview.6
 ```
 
 The builder accepts an existing Windows x64 game executable and creates an allowlisted ZIP in `out/windows-release/`. The ZIP contains the setup application, game runtime, a Visual C++ DLL, a configuration template, quickstart, manifest, and notices. The existing CMake install remains available for development and Wine packaging.

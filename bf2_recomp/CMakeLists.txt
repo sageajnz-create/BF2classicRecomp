@@ -105,6 +105,10 @@ if(MSVC)
         /OPT:NOICF
     )
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj /MP)
+else()
+    # Statically recompiled x86 integer arithmetic relies on two's-complement
+    # wraparound (e.g. FNV-1a signed multiply hashes) and guest memory aliasing.
+    target_compile_options(${PROJECT_NAME} PRIVATE -fno-strict-aliasing -fwrapv)
 endif()
 
 # Automatically deploy the Windows build to the development game directory.

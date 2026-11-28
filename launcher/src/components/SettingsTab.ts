@@ -73,6 +73,7 @@ export default {
               <label class="block text-xs font-mono text-slate-300 mb-1">Aspect Ratio</label>
               <select id="cfg-aspect" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none">
                 <option value="16:9">16:9 (Native Modern Widescreen)</option>
+                <option value="16:10">16:10 (Steam Deck / WUXGA)</option>
                 <option value="21:9">21:9 (Ultrawide Panoramic)</option>
                 <option value="32:9">32:9 (Super-Ultrawide Dual-FHD)</option>
                 <option value="4:3">4:3 (Original CRT Aspect)</option>
@@ -141,6 +142,23 @@ export default {
               <input id="cfg-sens" type="range" min="0.1" max="5.0" step="0.05" value="1.0" class="w-full accent-recomp-accent bg-recomp-dark h-1.5 rounded cursor-pointer" />
             </div>
 
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <div class="flex justify-between items-center mb-1">
+                  <label class="text-xs font-mono text-slate-300">Horizontal Scale (X)</label>
+                  <span id="val-sens-x" class="text-xs font-mono text-recomp-accent font-bold">1.00x</span>
+                </div>
+                <input id="cfg-sens-x" type="range" min="0.1" max="10.0" step="0.01" value="1.0" class="w-full accent-recomp-accent bg-recomp-dark h-1.5 rounded cursor-pointer" />
+              </div>
+              <div>
+                <div class="flex justify-between items-center mb-1">
+                  <label class="text-xs font-mono text-slate-300">Vertical Scale (Y)</label>
+                  <span id="val-sens-y" class="text-xs font-mono text-recomp-accent font-bold">1.00x</span>
+                </div>
+                <input id="cfg-sens-y" type="range" min="0.1" max="10.0" step="0.01" value="1.0" class="w-full accent-recomp-accent bg-recomp-dark h-1.5 rounded cursor-pointer" />
+              </div>
+            </div>
+
             <div>
               <div class="flex justify-between items-center mb-1">
                 <label class="text-xs font-mono text-slate-300">Virtual Stick Deadzone Compensation</label>
@@ -152,10 +170,26 @@ export default {
 
             <div>
               <div class="flex justify-between items-center mb-1">
+                <label class="text-xs font-mono text-slate-300">Aim Saturation (Full Deflection)</label>
+                <span id="val-mouse-full" class="text-xs font-mono text-recomp-accent font-bold">48 px</span>
+              </div>
+              <input id="cfg-mouse-full" type="range" min="8" max="128" step="1" value="48" class="w-full accent-recomp-accent bg-recomp-dark h-1.5 rounded cursor-pointer" />
+            </div>
+
+            <div>
+              <div class="flex justify-between items-center mb-1">
                 <label class="text-xs font-mono text-slate-300">Aim Acceleration Curve</label>
                 <span id="val-acc" class="text-xs font-mono text-recomp-accent font-bold">1.00 (Linear)</span>
               </div>
               <input id="cfg-acc" type="range" min="1.0" max="2.0" step="0.05" value="1.0" class="w-full accent-recomp-accent bg-recomp-dark h-1.5 rounded cursor-pointer" />
+            </div>
+
+            <div>
+              <label class="block text-xs font-mono text-slate-300 mb-1">EMA Input Smoothing</label>
+              <select id="cfg-smoothing" class="w-full bg-recomp-dark border border-recomp-border rounded px-3 py-1.5 text-xs font-mono text-white focus:border-recomp-accent focus:outline-none">
+                <option value="0">Off (Raw 1:1)</option>
+                <option value="1">On (EMA Filter)</option>
+              </select>
             </div>
 
             <div class="grid grid-cols-2 gap-3 pt-2">
@@ -272,12 +306,22 @@ export default {
       (container.querySelector<HTMLElement>("#cfg-sens") as HTMLInputElement).value = String(cfg.mouse_sens);
       (container.querySelector<HTMLElement>("#val-sens") as HTMLElement).innerText = `${cfg.mouse_sens.toFixed(2)}x`;
 
+      (container.querySelector<HTMLElement>("#cfg-sens-x") as HTMLInputElement).value = String(cfg.mouse_sens_x ?? 1.0);
+      (container.querySelector<HTMLElement>("#val-sens-x") as HTMLElement).innerText = `${(cfg.mouse_sens_x ?? 1.0).toFixed(2)}x`;
+
+      (container.querySelector<HTMLElement>("#cfg-sens-y") as HTMLInputElement).value = String(cfg.mouse_sens_y ?? 1.0);
+      (container.querySelector<HTMLElement>("#val-sens-y") as HTMLElement).innerText = `${(cfg.mouse_sens_y ?? 1.0).toFixed(2)}x`;
+
       (container.querySelector<HTMLElement>("#cfg-deadzone") as HTMLInputElement).value = String(cfg.deadzone);
       (container.querySelector<HTMLElement>("#val-deadzone") as HTMLElement).innerText = cfg.deadzone.toFixed(2);
+
+      (container.querySelector<HTMLElement>("#cfg-mouse-full") as HTMLInputElement).value = String(cfg.mouse_full ?? 48);
+      (container.querySelector<HTMLElement>("#val-mouse-full") as HTMLElement).innerText = `${cfg.mouse_full ?? 48} px`;
 
       (container.querySelector<HTMLElement>("#cfg-acc") as HTMLInputElement).value = String(cfg.mouse_acc);
       (container.querySelector<HTMLElement>("#val-acc") as HTMLElement).innerText = cfg.mouse_acc === 1.0 ? "1.00 (Linear)" : `${cfg.mouse_acc.toFixed(2)} (Curved)`;
 
+      (container.querySelector<HTMLElement>("#cfg-smoothing") as HTMLSelectElement).value = String(cfg.mouse_smoothing ?? 0);
       (container.querySelector<HTMLElement>("#cfg-invert-y") as HTMLSelectElement).value = String(cfg.mouse_invert_y);
       (container.querySelector<HTMLElement>("#cfg-show-fps") as HTMLSelectElement).value = String(cfg.show_fps);
 
@@ -309,24 +353,20 @@ export default {
     });
 
     // Interactive slider value updates
-    const sensInput = container.querySelector<HTMLElement>("#cfg-sens") as HTMLInputElement;
-    sensInput?.addEventListener("input", () => {
-      const valElem = container.querySelector<HTMLElement>("#val-sens");
-      if (valElem) valElem.innerText = `${parseFloat(sensInput.value).toFixed(2)}x`;
-    });
-
-    const dzInput = container.querySelector<HTMLElement>("#cfg-deadzone") as HTMLInputElement;
-    dzInput?.addEventListener("input", () => {
-      const valElem = container.querySelector<HTMLElement>("#val-deadzone");
-      if (valElem) valElem.innerText = parseFloat(dzInput.value).toFixed(2);
-    });
-
-    const accInput = container.querySelector<HTMLElement>("#cfg-acc") as HTMLInputElement;
-    accInput?.addEventListener("input", () => {
-      const valElem = container.querySelector<HTMLElement>("#val-acc");
-      const v = parseFloat(accInput.value);
-      if (valElem) valElem.innerText = v === 1.0 ? "1.00 (Linear)" : `${v.toFixed(2)} (Curved)`;
-    });
+    const bindSlider = (id: string, valId: string, fmt: (v: number) => string): HTMLInputElement => {
+      const input = container.querySelector<HTMLElement>(id) as HTMLInputElement;
+      input?.addEventListener("input", () => {
+        const valElem = container.querySelector<HTMLElement>(valId);
+        if (valElem) valElem.innerText = fmt(parseFloat(input.value));
+      });
+      return input;
+    };
+    const sensInput = bindSlider("#cfg-sens", "#val-sens", (v) => `${v.toFixed(2)}x`);
+    const sensXInput = bindSlider("#cfg-sens-x", "#val-sens-x", (v) => `${v.toFixed(2)}x`);
+    const sensYInput = bindSlider("#cfg-sens-y", "#val-sens-y", (v) => `${v.toFixed(2)}x`);
+    const dzInput = bindSlider("#cfg-deadzone", "#val-deadzone", (v) => v.toFixed(2));
+    const mouseFullInput = bindSlider("#cfg-mouse-full", "#val-mouse-full", (v) => `${Math.round(v)} px`);
+    const accInput = bindSlider("#cfg-acc", "#val-acc", (v) => v === 1.0 ? "1.00 (Linear)" : `${v.toFixed(2)} (Curved)`);
 
     // Save button
     container.querySelector<HTMLElement>("#btn-save-settings")?.addEventListener("click", async () => {
@@ -340,8 +380,12 @@ export default {
         anisotropy: parseInt((container.querySelector<HTMLElement>("#cfg-anisotropy") as HTMLSelectElement).value, 10),
         fps_limit: parseInt((container.querySelector<HTMLElement>("#cfg-fps-limit") as HTMLSelectElement).value, 10),
         mouse_sens: parseFloat(sensInput.value),
+        mouse_sens_x: parseFloat(sensXInput.value),
+        mouse_sens_y: parseFloat(sensYInput.value),
         deadzone: parseFloat(dzInput.value),
+        mouse_full: parseInt(mouseFullInput.value, 10),
         mouse_acc: parseFloat(accInput.value),
+        mouse_smoothing: parseInt((container.querySelector<HTMLElement>("#cfg-smoothing") as HTMLSelectElement).value, 10),
         mouse_invert_y: parseInt((container.querySelector<HTMLElement>("#cfg-invert-y") as HTMLSelectElement).value, 10),
         show_fps: parseInt((container.querySelector<HTMLElement>("#cfg-show-fps") as HTMLSelectElement).value, 10),
         audio_volume: parseInt(volInput.value, 10),

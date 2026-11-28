@@ -1,75 +1,67 @@
 # Port status and handoff
 
-Updated 29 November 2026 NZDT.
+This handoff covers the native Linux OpenGL, XNet/Direct IP, compiler, overlay, and launcher changes after `a7a3cda` (`Record preview validation and remaining release blockers`).
 
-> **HOST RULE:** Never touch, modify, or query Windows host audio settings or audio devices. Keep copyrighted disc assets (`*.iso`, `*.xbe`, `local/disc/`, `game_files/`), local saves, logs, and compiled binaries out of Git commits and release archives.
+## Native Linux x64 OpenGL release candidate (`v0.1.0-preview.6`)
 
-## Current results
+- **Portable archive:** `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz`
+  - Archive SHA-256: `21f8f334d43be833cd8fbc40175344491e68080402e0249dea9321c309c0b5fa`
+  - Unpacked staging directory: `out/preview6-native/stage/` (7 allowlisted files; verified via `sha256sum -c SHA256SUMS`)
+  - Bundled `swbf2_recomp` binary (built inside clean `ubuntu:24.04` with `gcc 13.3.0`, `CMake 3.28.3`, `-O3 -DNDEBUG -std=gnu11 -fno-strict-aliasing -fwrapv`, `-DBF2_ENABLE_OPENGL=ON`):
+    - SHA-256: `d90a4ba36a1853b0617e64ab4accb1077bb6a9c60a11a2a8c8143175664fa045`
+    - `ldd` dynamic dependencies: `libSDL2-2.0.so.0`, `libm.so.6`, `libepoxy.so.0`, `libc.so.6` (`GLIBC_2.38` max symbol version; no OpenSSL runtime dependency on the compiled binary)
+    - Ubuntu container tests (`logs/cachyos/preview6-native/ubuntu-24.04-build.log`): **5/5 CTest** (`check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets`) and **14/14 Makefile test invocations** passed (`0` failures)
+- **Extracted archive smoke check:** Untarred `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz` to a fresh directory, verified `sha256sum -c SHA256SUMS`, booted `-windowed` into Coruscant at 2× HD (`100.0 FPS`), and closed cleanly via `WM_DELETE_WINDOW` (`exit 0`).
 
-- **Windows preview.4.** The local ZIP is `out/windows-release/BF2classicRecomp-v0.1.0-preview.4-Windows-x64.zip` (SHA-256 `BD55464B032051C711629557B570D0D61D67003636EA1252E6BE281238B89AB5`). The setup executable rejected an invalid image, imported the original disc into a clean installation, and launched the installed game before the final ABI refresh. The final runtime is identical across the Release build, ZIP, QA install, and development game directory (SHA-256 `DD92EAEAB9051AB9BA4BC5154782DB30A5B5F39A765D5CFA5418511E8F21D606`). D3D11 frame pacing and HUD timing run during normal launches. Per-draw profiling remains opt-in.
-- **Windows live overlay.** The expanded smoke run in `logs/overlay-smoke/run-w0z5sqjl/` captured all four tabs, a measured 59.4 FPS across five seconds at the 60 FPS cap, and persistence of Invert Y, volume, mute, and port offset. It checked guest Start suppression while open. Windows LAN windows were moved to the 1080p LG after the user requested that display.
-- **Native Linux.** Both the default SDL software build and the opt-in OpenGL CMake build compile, test, and install. Build instructions are in [docs/BUILD.md](docs/BUILD.md#native-opengl-preview). The OpenGL interpreter and JIT now read the vertex instruction layout exported by the runtime. The renderer uses a scratch texture unit for uploads and caches framebuffer attachments. The component fixture exercises indexed vertex draws and texture-stage binding in addition to visibility, depth, and texture sampling.
-- **Native Linux live tests.** The 4-tab overlay rendered and saved volume, mute, and port offset under Mesa llvmpipe. The RX 6650 XT through WSL's Mesa D3D12 renderer reached 2× Coruscant offline combat. Movement changed the player position and firing reduced ammunition. Combat HUD samples measured about 11–21 FPS in that environment. Use separate native CachyOS or Bazzite runs for hardware performance acceptance. Captures are in `logs/linux-gl-resume/`.
-- **System Link.** A Windows same-PC host reached Coruscant with each instance on a separate port range. The client session list stayed empty. On WSL, successful socket traces confirmed 101-byte host advertisements reached the client's discovery socket. The lobby stayed empty after correcting the XNKID System Link type. Direct IP reached the Xbox Live/GameSpy menu and ended with a session-unavailable message after declining account creation. Local diagnostics are in `logs/windows-release/preview4-lan/` and `~/bf2-port-qa/lan-key-fixed/` inside `BF2-Linux-Test`. Trace the guest path from successful `recvfrom` through its session-list insertion and check whether XNet QoS runs.
-- **EEPROM.** Factory setting IDs follow the nxdk guest ABI. Individual queries match the generated EEPROM block in the Windows and Linux fixtures. [nxdk kernel definitions](https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.h)
-- **Build and test coverage.** Windows passed 32 CTest cases across runtime, renderer, vertex shaders, audio, and EEPROM checks. Linux passed all 14 Makefile test invocations and all four OpenGL component cases on both Mesa llvmpipe and the WSL D3D12 backend. The desktop hub passed TypeScript checking, a production frontend build, Rust release compilation, and all 15 Rust tests. The setup Python tests passed 4/4.
-- **Release acceptance.** Physical controller play, listening acceptance, native hardware performance, System Link join, and RecompLauncher catalog installation remain open. The Windows tests ran with host audio output disabled. The local ZIP contains the setup and runtime files from the allowlist.
+## Verified CachyOS & Ubuntu 24.04 runtime matrix (`2026-11-29`)
 
-## Incoming handoff snapshot
+1. **Compiler wraparound & UB fixes (`[NULL]` labels + Awards overlap resolved):**
+   - Added `-fno-strict-aliasing -fwrapv` to both `bf2_recomp/CMakeLists.txt` and `bf2_recomp/Makefile`.
+   - Verified on both CachyOS Clang (`out/build-cachyos-gl/swbf2_recomp`) and Ubuntu 24.04 GCC (`swbf2_recomp`):
+     - Team Select displays `Rebels`, `Empire`, `Auto Assign` cleanly (no `[NULL]`).
+     - Completed full clean-profile 2× HD Instant Action Coruscant Conquest match (`10%` reinforcements, `5` min timer) through combat, `DEFEAT`/`VICTORY`, and `Team Stats` / `Awards` (`60.0 FPS` capped). Award winner strings are cleanly right-aligned with zero overlap (`logs/cachyos/preview6-native/ubuntu-team-stats-awards.png`).
+     - Saved `profiles.dat` (`1380` bytes) and confirmed reload on restart (`Pick a Profile` -> `Player 1`).
+2. **Overlay, resolution latching, MKB input, SDL2 audio & software fallback:**
+   - Fixed `bf2_recomp/src/gpu_world_gl.c` (`world_res_scale()`) to latch `RECOMP_RES_SCALE` at boot matching Windows D3D11 `gpu_world.c`. This fixed a live `2x -> 3x/4x` sub-quadrant clipping regression in the overlay and enables the `[RESTART]` indicator (`logs/cachyos/preview6-native/cachyos-overlay-3x-restart.png`). Verified 1×, 2×, and 4× at boot cleanly.
+   - Fixed `bf2_recomp/src/overlay_menu.c` Network tab ports readout to report `Game UDP | Disc UDP | Beacon` accurately (`3658 + port_offset` for Beacon instead of `bound_disc_port` `1001`/`16001`).
+   - Verified `F1`/`Home` overlay open, `Tab` tab switching across all 4 tabs, `Down`/`Right` navigation & live `16:9 -> 16:10` aspect change, MKB input suppression while overlay is open, `Space` (`A`) MKB menu selection, `Esc` overlay close, `RECOMP_GPU_WORLD=0` software fallback (clean boot + `WM_DELETE_WINDOW` exit `0`), and SDL2 `apu_sdl2` audio mixing via `SDL_AUDIODRIVER=disk` (`407,572 / 1,503,232` non-zero 16-bit PCM samples, peak `366`, no host audio device touched).
+   - Note on automated startup scripts: on clean or saved boot, SWBF2 ignores controller `Start` until the initial splash/profile scan finishes (~27–28s from first `PAD` poll); `RECOMP_PAD_LIVE` `start:350` at `t=28.1s` dismissed `"Press START to begin."` on try 0. Note also `<exe_dir>/bf2_recomp.ini` takes precedence over CWD `bf2_recomp.ini` per `bf2_recomp/src/main.c`.
+3. **Multiplayer — System Link LAN & Direct IP end-to-end:**
+   - **Host (`PortOffset=0`, non-root Linux):** Unprivileged `<1024` UDP fallback deterministically bound `Game UDP: 16000 | Disc UDP: 16001 | Beacon: 3658`, hosted Coruscant Conquest, and exited cleanly (`0`).
+   - **System Link client (`PortOffset=1000`, `2000/2001` & Beacon `4658`):** Discovered `PLAYER 1 | 1/32 | CORUSCANT | 5 bars | MODE: CONQUEST` (`logs/cachyos/preview6-native/cachyos-sl-browser.png`), joined, spawned, moved onto Coruscant (`LAN P:1`, `Peers: 1`, `TX: 587 pkts / RX: 314 pkts`), and exited cleanly (`0`).
+   - **Direct IP implicit (`-connect 127.0.0.1`) & explicit (`-connect 127.0.0.1:16000`):** Both bypassed Xbox Live cleanly, resolved Host's unprivileged sockets via `xnet_hle.c` / `xnet_hle_guest.c` (`xnet_guest_sub_002292C0`) / `recomp_manual.c`, spawned into Coruscant (`Peers: 1`, `TX: 634 pkts / RX: 329–331 pkts`), and exited cleanly (`0`). Verified captures under `logs/cachyos/preview6-native/`.
+4. **Wine compatibility check:**
+   - Existing `bf2_recomp/build/Release/swbf2_recomp.exe` booted under `wine 11.23` (`-windowed`, `RECOMP_CMDLINE=cor1g_con`, `RECOMP_AUDIO_NO_OUTPUT=1`), reaching D3D11 3D Coruscant (`draw #938400`, BMP screenshots generated).
 
-- **Git state**: `HEAD` is `fa9ef18` (*Prepare RecompLauncher metadata and stabilize hub navigation*), with **60 modified** and **15 untracked** files uncommitted across Windows/D3D11, APU, kernel EEPROM, XNet/WinSock2 HLE, 4-tab overlay, desktop hub (`launcher/`), Windows release tooling, and the native Linux/OpenGL WIP port.
-- **Latest Windows binary vs. packaged ZIP (mismatch!)**:
-  - `bf2_recomp/build/Release/swbf2_recomp.exe` (`2026-11-29 02:56:19`, `43,004,416` bytes, SHA-256 `A2648A73F9BFDBAF452DF97460B80E5BF250275E373FB100257FF5C6D2CD0D59`) matches `out/map-diag-install/swbf2_recomp.exe` and contains the post-`preview.3` 3D HRTF + limiter/DC-blocker APU fixes.
-  - `out/windows-release/BF2classicRecomp-v0.1.0-preview.3-Windows-x64.zip` (`2026-11-29 00:54:40`, SHA-256 `EBF27AAE37575032375ACD51A56433F4672130BD5EA8AEF100960E660A83066C`) and `out/windows-release/QA clean install/swbf2_recomp.exe` still ship the **older `00:53:40` binary** (`43,003,904` bytes, SHA-256 `B259BB10C24AD69BCA9552150E4033DE323C472BA888A214BCABE086D3ADFFA0`).
-  - `bf2_recomp/game_files/swbf2_recomp.exe` (`2026-11-26 10:51:46`, SHA-256 `401ACCAF38BCE9F454792C2283A52B21D945E467B2498792B10EBDBCF3EDFB6A`) is **stale** because `bf2_recomp/build/CMakeCache.txt` has `BF2_COPY_TO_GAME_FILES:BOOL=OFF`.
-- **Two newly found Windows regressions/gaps during this assessment**:
-  1. **`world.frequency` / `0.0 FPS` HUD & broken `fps_limit` (`bf2_recomp/src/gpu_world.c:408-412`)**: `QueryPerformanceFrequency(&frequency)` is gated inside `if (getenv("RECOMP_RASTER_TIMING"))`. When `RECOMP_RASTER_TIMING` is unset (normal runs), `world.frequency == 0`, so `world_ticks()` returns `0`. That freezes the corner FPS HUD and Telemetry tab at `0.0 FPS | 0.0ms` (visibly confirmed in `logs/map-diag/clean_*_shots/present-*.bmp`), stops `show_fps=1` window-title FPS updates, silently bypasses `RECOMP_FPS_LIMIT` (`fps_limit`), and zeroes query `spin_deadline`.
-  2. **Stale `gpu_world` test binary & missing link stub (`bf2_recomp/tests/gpu_world/check.c`)**: `bf2_recomp/tests/gpu_world/build/Release/world-component.exe` was last built `2026-11-22` (before the `2026-11-26` `gpu_world.c` edits). Rebuilding it will fail to link until `bool overlay_hud_visible(void) { return false; }` is added to `bf2_recomp/tests/gpu_world/check.c`.
+## Key source & build changes since `a7a3cda` (`git diff -w --stat`)
 
-## Audio & multi-map verification (`preview.3` + post-`preview.3` fixes)
+Run `git diff -w --stat` to review the 20 non-whitespace modified tracked files:
+- **Compiler flags:** `bf2_recomp/CMakeLists.txt`, `bf2_recomp/Makefile` (added `-fno-strict-aliasing -fwrapv`).
+- **XNet & Direct IP HLE:** `bf2_recomp/src/xnet_hle.c`, `bf2_recomp/src/xnet_hle.h`, `bf2_recomp/src/xnet_hle_guest.c`, `bf2_recomp/src/recomp_manual.c`, `bf2_recomp/src/recomp/gen/recomp_0029.c`, `bf2_recomp/tests/check_xnet_hle.c` (added `xnet_guest_sub_002292C0`, Direct IP hooks, non-root `<1024` UDP `+15000` offset, explicit `:port` handling, tests 6–8).
+- **Linux OpenGL & Overlay:** `bf2_recomp/src/gpu_world_gl.c` (SSBO `glBindBufferBase` in `update_ssbo_ring`, latched `world_res_scale()`, `world.bound_vp`/`sc` handling), `bf2_recomp/src/overlay_menu.c` (`Game UDP | Disc UDP | Beacon` label fix), `bf2_recomp/src/main.c`, `tools/xboxrecomp/src/input/xinput_device.c`, `tools/xboxrecomp/src/kernel/xbox_memory_layout.c`, `tools/xboxrecomp/src/video/fb_present_sdl.c`.
+- **Launcher & Docs:** `launcher/src/components/PlayTab.ts`, `launcher/src/components/SettingsTab.ts`, `README.md`, `docs/BUILD.md`, `docs/RELEASE.md`, `HANDOFF.md`.
+- **Line-ending note:** Windows NTFS checkout left CRLF in unmodified tracked files while `HEAD` stores LF; use `git diff -w --stat` and ensure `core.autocrlf=true` on Windows before staging/committing so spurious CRLF diffs on generated `recomp_*.c` files are not committed.
 
-1. **`preview.3` EP DSP reset & feeder starvation fix (`00:53`)**:
-   - `tools/xboxrecomp/src/apu/apu_dsp.c` & `src/kernel/xbox_memory_layout.{h,c}`: sync `NV_PAPU_EPPMEM` (`0xFE85A000`) from `NV_PAPU_EPSADDR` scratch page 0 once `NV_PAPU_EPRST` releases EP DSP reset (satisfying XDK DirectSound's `0x00CCCCCC` canary check at `0xFE85A018` and eliminating the ~30 Hz `CMcpxAPU::Reset` 10 ms stall).
-   - `tools/xboxrecomp/src/apu/apu_core.c`: gate sequencer `sample_count` advances on `XCNTMODE != OFF` and elevate Windows `mcpx_apu_frame_thread` (`THREAD_PRIORITY_HIGHEST` + `timeBeginPeriod(1)`).
-   - Pre-packaging 339.90 s Coruscant verification (`logs/audio-verify/match.log`, `e4_combat.png`, `e6_end.png`): `0` short zero holes, `0` XAudio2 underruns, `0.0 ms` starvation, `trap_long=0`.
-2. **Post-`preview.3` 13-map diagnostic sweep & spatial/clipping fixes (`01:57–04:59`)**:
-   - Swept 13 maps (`death_star`, `geonosis`, `coruscant`, `kamino`, `mustafar`, `polis_massa`, `space_hoth`, `hoth`, `utapau`, `dagobah`, `mos_eisley`, `naboo`, `tantive`) + menus into `out/map-diag-install/` and `logs/map-diag/`.
-   - **Bugs caught**: `space_hoth.wav` clipped heavily (`19,212` L / `19,211` R samples at `+/-32767`, `pre_max=2.024/2.073`, DC `-409.7/-394.2`, `jumps12k=2`), `hoth.wav` clipped (`82` L / `59` R, `pre_max=1.158/1.121`), and other maps carried `+112..+224` / `-110` DC offsets. Code inspection found 3D voices collapsing onto Left (`(b % output_channels)` instead of `(b >> 1)` for `hrtf_submix` `{FL, BL, FR, BR}` slots `0..3`) and an early `break` in `hrtf_filter_set_target_params()` skipping ear-1 normalization.
-   - **Fixes landed in `tools/xboxrecomp/src/apu/` (`02:44–02:55`)**:
-     - `apu_vp.c`: route 3D voices (`v < MCPX_HW_MAX_3D_VOICES && output_channels == 2 && b < 4`) via `b >> 1` (`FL/BL -> L`, `FR/BR -> R`).
-     - `apu_state.h`: change `break` to `continue` in `hrtf_filter_set_target_params()`, and add per-instance `mcpx_ptr`, `dsp_3d_dc_in[2]`, `dsp_3d_dc_out[2]`, `dsp_3d_env`, `dsp_master_env`.
-     - `apu_dsp.c`: in speaker-role stereo mixdown, keep 2D bed (`0..5`) linear, apply a 12 Hz 1st-order DC blocker (`dc_r=0.9984f`) + stereo-linked soft compressor/limiter (`>0.45f`, 0.22 ratio capped at `0.68f`, ~120 ms release) to 3D HRTF bins (`6..9`), exclude wet aux/I3DL2 bins (`10..31`) from dry speaker summing, and apply a stereo-linked master peak limiter (`>0.95f`, ~100 ms release).
-     - `apu_core.c`: populate `d->mcpx_ptr = (uint8_t *)xbox_GetMcpxMemory()`.
-     - Updated `tests/apu_vp/test_main.c` and `tests/apu_mixdown/test_main.c`.
-   - **Post-fix evidence (`logs/map-diag/`)**:
-     - `_v2` diagnostic runs (`space_hoth_v2`, `hoth_v2`, `tantive_v2`, `coruscant_v2`): `clip_events=0` across all 4 (`space_hoth_v2` peak `13245/15150`, DC `-27.5/-21.0`).
-     - Clean `02:56:19` Release binary (`A2648A73...`, no `[MAP-DIAG]` print spam) verified at `04:56–04:59` (`clean_hoth`, `clean_space_hoth`, `clean_coruscant`, `99.26 s` WAVs + `clean_*_shots/` BMPs): **`0` clipped samples, `0` jumps `>12k`, DC `-37.3..-12.1`, clean `EP DSP P-RAM` sync, `40–67 FPS` in combat**, crisp 2× HD renders (except the `0.0 FPS` corner HUD bug noted above).
-     - `logs/overlay-smoke/run-l8wpm51r/` (`02:56:56–02:57:30`) also passed on the `02:56:19` binary (F1/Home, Enter suppression, INI persistence).
+## Workspace tidying completed
 
-## Uncommitted subsystems in the working tree (overview)
+- Purged ~75 GB of disposable sparse `Partition*.img`, `.bmp`, and duplicate `.exe` copies from `logs/lan-preview5/`, `logs/directip-verify/`, `logs/lan-verify/`, `logs/map-diag/`, removed stale `out/` scratch directories and superseded preview.1–5 installers/archives, cleaned `bf2_recomp/game_files/xbox_kernel.log`, and removed temporary `/tmp/bf2-*` run directories.
+- Kept concise `logs/cachyos/preview6-native/` evidence, `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz`, `out/preview6-native/stage/`, `out/build-cachyos-gl/`, `out/swbf2-hub/`, and `out/windows-release/{tools,build,BF2classicRecomp-v0.1.0-preview.5-Windows-x64.zip}`.
 
-- **Xbox EEPROM widescreen & factory settings (`tools/xboxrecomp/src/kernel/kernel_xbox.c`, `kernel_hal.c`)**: `XC_VIDEO` now sets `XC_VIDEO_FLAGS_60Hz | XC_VIDEO_FLAGS_HDTV_480p` plus `XC_VIDEO_FLAGS_WIDESCREEN` unless `RECOMP_ASPECT=4:3`, and `AvSendTVEncoderOption(AV_OPTION_QUERY_AVPACK)` mirrors `XC_VIDEO` so D3D8 `CreateDevice` aligns with EEPROM (note: supersedes the older `docs/history/port-log.md` warning when `AvSendTVEncoderOption` did not read `XC_VIDEO`; verified booting across all 13 maps). Also implements `0x100..0x104` factory keys and `0xFFFF` (`XC_MAX_ALL`).
-- **XNet / WinSock2 / XOnline HLE (`bf2_recomp/src/xnet_hle.{h,c}`, `xnet_hle_guest.c`, `tests/check_xnet_hle.c`, `recomp_manual.c`, `recomp_0075.c`, `recomp_0078.c`, `main.c`)**: Bridges statically-linked Xbox XNet/WinSock/XOnline calls to host sockets, forwards `/connect` & `/name` via `RECOMP_CMDLINE`, and supports multi-instance `net_port_base` offsets (`0/+1000/+2000/+3000`). Unit test passes; **live 2-instance LAN/System Link play is still untested**.
-- **Expanded 4-tab F1/Home overlay & corner FPS HUD (`bf2_recomp/src/overlay_menu.{h,c}`, `overlay_config.{h,c}`, `bf2_recomp.ini`, `docs/CONTROLS.md`)**: Adds `16:10` aspect, always-on corner FPS HUD when `show_fps=1`, **Audio/Sys** tab (software master volume + mute + telemetry), **Network** tab (loopback port offset + live XNet HLE stats), and `[ RESET DEFAULTS ]`. Unit tests pass; live UI smoke (`check_overlay_live.py`) checks Display tab/F1/Home/persistence, **not** interactive Audio/Network tab controls.
-- **Desktop Hub (`launcher/`)**: Updated `server.ts`, `src-tauri/` (`config_manager.rs`, `net_browser.rs`, `process_runner.rs`, `lib.rs`, tests), and TypeScript UI tabs for Audio/Network INI keys, LAN server browser / XNet beacon parsing, and windowed/launch args. `launcher/dist/` (`2026-11-28 10:19`) and `swbf2_launcher.exe` (`10:20`) were built from current edits; `tsc --noEmit` and `cargo test` (`15/15`) pass.
-- **Windows release & graphical setup (`tools/{windows_setup,build_windows_release,test_windows_setup}.py`, `docs/WINDOWS_QUICKSTART.md`, `recomplauncher.json`, `docs/RELEASE.md`)**: `Play Battlefront II.exe` (PyInstaller + Tkinter) validated invalid/valid ISOs in `preview.3` tests, and `tools/test_windows_setup.py` passes (`4/4`). `docs/RELEASE.md` still describes `preview.3` (`10/10` CTest suites) and needs refreshing alongside the next preview build; RecompLauncher catalog/Easy Setup integration still needs testing inside RecompLauncher itself.
-- **Native Linux x86-64 / OpenGL 4.3+ Core (`bf2_recomp/Makefile`, `gpu_world_gl.c`, `gpu_shader_jit_gl.{h,c}`, `gpu_resolve_gl.c`, `fb_present_sdl.c`, `mkb_input.*`, `mmio_decode_x86_64.h`)**:
-  - `out/build-linux/` (`2026-11-28 21:23`, `logs/cachyos/gl-smoke.log`) predates the `2026-11-29 02:44–02:55` APU fixes and has **not** been rebuilt on Linux since.
-  - On CachyOS (RX 6650 XT, Clang 23 + lld), `gl-smoke.log` initialized OpenGL 4.6 (`1280x960`, `1452.77 fps`), **but captured a black `present-12167.bmp` (`1280x656`)**. Note: `init_world()` in `gpu_world_gl.c:1049` already calls `glDisable(GL_CULL_FACE)` (and nothing enables it), so the black capture is elsewhere (`draw_world`/`bind_targets`/`present_world`/FBO/surface matching or post-FMV timing).
-  - `overlay_menu.{h,c}` is still D3D11-only (`gpu_world_gl.c:48,2613` calls a weak no-op `overlay_render_gl` stub).
-  - `bf2_recomp/Makefile` omits `xbox_apu_vp`, `apu_dsp_ack`, and `check_overlay_widgets`. `bf2_recomp/CMakeLists.txt` still puts `overlay_menu.c`/`overlay_draw.c` under `if(WIN32)` and lacks Linux OpenGL targets.
-- **Proton / Wine**: Older `wine-11.22` smoke on CachyOS (`logs/cachyos/wine-run2.log`) logged `1343.67 fps (13438 flips)` at `res_scale=2`; full hardware playthrough remains pending.
+## Source review and Windows rebuild
 
-## Verified test snapshot (run 2026-11-29 ~05:51–05:54 NZDT)
+- The review aligned launcher mouse slider values with the stored settings and guarded guest memory teardown against an NV2A worker shutdown timeout.
+- Windows MSVC Release and the WSL OpenGL Release build each passed 5/5 CTest checks. The Linux Makefile ran 14 test invocations successfully. The launcher production build, four Windows setup unit tests, and Markdown link check passed.
+- Windows live overlay smoke on the secondary 1080p monitor verified the 60 FPS cap, overlay input suppression, setting persistence, and clean restart.
+- Windows Direct IP smoke confirmed that `-connect 127.0.0.1` reached guest launch data. The loopback test receiver timed out waiting for a datagram. A Windows join against a running game host still needs verification.
+- Rebuilt and verified the 12-entry Windows package at `out/windows-release/BF2classicRecomp-v0.1.0-preview.6-Windows-x64.zip`. Its SHA-256 is `28372c5c5d080913090762c6f9ab47b887139671b42167a1eff7d86c21cbfe6c`.
 
-| Suite / Check | Result | Notes |
-| --- | --- | --- |
-| `ctest --test-dir bf2_recomp/build -C Release` | **5/5 PASS** | `check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets` (`check_overlay_draw.exe` built `11-28`, others `11-29 00:20`) |
-| `ctest` in `out/windows-release/tests/*` (`-C Release`) | **17/17 PASS** | `adpcm-decode` (1), `apu-dsp-ack` (1), `apu-mixdown` (2), `apu-monitor` (3), `apu-vp` (1), `apu-wav` (8), `xaudio2` (1; `xaudio2_test.exe` built `11-28`, others `11-29 02:56–02:59`) |
-| `ctest --test-dir bf2_recomp/tests/gpu_world/build -C Release` | **7/7 PASS** | Ran on stale `2026-11-22` `world-component.exe` (needs `overlay_hud_visible` stub before rebuild) |
-| `ctest --test-dir bf2_recomp/tests/gpu_vsh/build -C Release` | **2/2 PASS** | Built `2026-11-18` (`gpu-vsh-regression`, `gpu-gather-regression`) |
-| `out/windows-release/tools/Scripts/python.exe -m unittest tools/test_windows_setup.py` | **4/4 PASS** | Current setup validation tests |
-| `cargo test --manifest-path launcher/src-tauri/Cargo.toml` | **15/15 PASS** | Unit + archive extractor + config + mod scanner + net browser + process runner |
-| `npm --prefix launcher run lint` | **PASS** | `tsc --noEmit` exited 0 |
+## Remaining release checks
+
+1. Rebuild the Ubuntu 24.04 Linux archive from the final source before publishing. The archive described above predates the NV2A teardown guard.
+2. Hardware QA:
+   - Cross-machine System Link / Direct IP across two separate physical PCs on a LAN.
+   - Live speaker audio check on Windows & Linux target hardware (automated Linux tests avoided touching host audio per workspace rules and used `SDL_AUDIODRIVER=disk` + `RECOMP_AUDIO_NO_OUTPUT=1`).
+   - Physical controller input and Bazzite/SteamOS handheld acceptance.
+3. Publish the matching release archives and `SHA256SUMS` to GitHub Releases after release validation. Catalog installation remains pending. See [release documentation](docs/RELEASE.md).
 
 See [docs/BUILD.md](docs/BUILD.md), [docs/CONTROLS.md](docs/CONTROLS.md), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/RELEASE.md](docs/RELEASE.md), and [docs/history/port-log.md](docs/history/port-log.md).

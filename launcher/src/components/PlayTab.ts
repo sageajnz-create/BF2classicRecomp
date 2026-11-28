@@ -52,7 +52,7 @@ export default {
             </span>
             <h2 class="text-3xl font-extrabold tracking-tight text-white mb-2">STAR WARS: BATTLEFRONT II</h2>
             <p class="text-recomp-textMuted text-sm max-w-lg mb-6">
-              Original Xbox binary lifted into modern native 64-bit Direct3D 11 runtime. Unlocked 60+ FPS, 1:1 raw PC mouse aim, and high-definition upscaling.
+              Original Xbox binary lifted into modern native 64-bit Direct3D 11 (Windows) / OpenGL 4.3 (Linux) runtime. Unlocked 60+ FPS, 1:1 raw PC mouse aim, and high-definition upscaling.
             </p>
 
             <div class="flex items-center space-x-4">

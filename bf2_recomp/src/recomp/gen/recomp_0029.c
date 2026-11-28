@@ -5,6 +5,7 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+#include "xnet_hle.h"
 #include <math.h>
 
 /**
@@ -29376,6 +29377,7 @@ loc_0022928D: ;
  */
 void sub_002292C0(void)
 {
+    xnet_guest_sub_002292C0(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     uint32_t _fa = 0, _fb = 0;

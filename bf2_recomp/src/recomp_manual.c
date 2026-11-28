@@ -42,6 +42,12 @@
 
 extern void sub_00136E60(void);
 extern void sub_0041EFE6(void);
+extern void sub_00046280(void);
+extern void sub_000468B0(void);
+extern void sub_0004AF10(void);
+extern void sub_0004AF30(void);
+extern void sub_0004B000(void);
+extern void sub_0004B110(void);
 
 /* DirectSound voice allocation guard. If the manager pointer in ecx is the
  * unallocated sentinel (0x80000000) or an invalid address (< 0x10000), return
@@ -182,10 +188,114 @@ static void sub_0037A34C(void)
  *       g_eax = result;
  *   }
  */
+/* Direct IP (-connect <ip>[:<port>]) System Link routing overrides:
+ *  - ScriptCB_GetOnlineService (0x00046280): report "LAN" instead of "XLive"
+ *    when -connect is pending so ifs_start / ifs_mp avoid Xbox Live / GameSpy.
+ *  - ScriptCB_IsCmdlineJoinPending (0x0004AF30): advertise pending join in
+ *    ifs_main (stage 0->1), suppress it in ifs_mp (stage 1->2) so ifs_mp skips
+ *    ifs_mpgs_login, then return it again in ifs_mp_main (stage >=2 -> 0).
+ *  - ScriptCB_IsSpecialJoinPending (0x0004AF10): trigger ifs_mp's LAN
+ *    ScriptCB_StartLogin() -> ifs_mp_main transition during stage 2->3.
+ *  - ScriptCB_BeginJoinIP / Special (0x0004B000 / 0x0004B110): route -connect
+ *    into BeginJoinIP and switch the LAN session probe (0xB740A4+0x30) from
+ *    GameSpy/XLive mode 4 to LAN Direct IP mode 2 (preserving :port). */
+static int s_cmdline_join_stage = 0;
+
+static void set_lan_connect_flags(void)
+{
+    /* Match ScriptCB_SetConnectType("lan") (0x000467A1): LAN=1, dedicated/wan=0.
+     * Leaving 0x4EBEA8=0 leaves sub_0022F300 on the Xbox Live path without
+     * XUIDs, zeroing 0x4AAB58 (viewport count) -> SIGFPE in sub_00074DD0. */
+    MEM8(0x4EBEA8) = 1;
+    MEM8(0xB73FA8) = 0;
+    MEM8(0x4AA990) = 0;
+}
+
+static void force_join_probe_lan_mode(void)
+{
+    uint32_t obj = MEM32(0xB740A4);
+    if (obj != 0u && MEM32(obj + 0x30) == 4u)
+        MEM32(obj + 0x30) = 2u;
+}
+
+static void sub_00046280_direct(void)
+{
+    if (MEM8(0x4E49D0) != 0) {
+        set_lan_connect_flags();
+        sub_000468B0();
+        return;
+    }
+    sub_00046280();
+}
+
+static void sub_0004AF30_direct(void)
+{
+    if (MEM8(0x4E49D0) == 0) {
+        s_cmdline_join_stage = 0;
+        sub_0004AF30();
+        return;
+    }
+    if (s_cmdline_join_stage == 0) {
+        s_cmdline_join_stage = 1;
+        sub_0004AF30();
+        return;
+    }
+    if (s_cmdline_join_stage == 1) {
+        uint8_t saved = MEM8(0x4E49D0);
+        set_lan_connect_flags();
+        s_cmdline_join_stage = 2;
+        MEM8(0x4E49D0) = 0;
+        sub_0004AF30();
+        MEM8(0x4E49D0) = saved;
+        return;
+    }
+    s_cmdline_join_stage = 0;
+    sub_0004AF30();
+}
+
+static void sub_0004AF10_direct(void)
+{
+    if (MEM8(0xB7410E) == 0 && MEM8(0x4E49D0) != 0 && s_cmdline_join_stage == 2) {
+        set_lan_connect_flags();
+        s_cmdline_join_stage = 3;
+        MEM8(0xB7410E) = 1;
+        sub_0004AF10();
+        MEM8(0xB7410E) = 0;
+        return;
+    }
+    sub_0004AF10();
+}
+
+static void sub_0004B000_direct(void)
+{
+    sub_0004B000();
+    force_join_probe_lan_mode();
+}
+
+static void sub_0004B110_direct(void)
+{
+    if (MEM8(0xB7410E) == 0 && MEM8(0x4E49D0) != 0) {
+        set_lan_connect_flags();
+        sub_0004B000_direct();
+        return;
+    }
+    sub_0004B110();
+}
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
     if (xbox_va == 0x0013FAD0u)
         return sub_0013FAD0;
+    if (xbox_va == 0x00046280u)
+        return sub_00046280_direct;
+    if (xbox_va == 0x0004AF10u)
+        return sub_0004AF10_direct;
+    if (xbox_va == 0x0004AF30u)
+        return sub_0004AF30_direct;
+    if (xbox_va == 0x0004B000u)
+        return sub_0004B000_direct;
+    if (xbox_va == 0x0004B110u)
+        return sub_0004B110_direct;
     if (xbox_va == 0x0037A34Cu)
         return sub_0037A34C;
     if (xbox_va == 0x0041EFE6u)
@@ -224,6 +334,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
     case 0x003E09AEu: return xnet_guest_sub_003E09AE;
     case 0x003E0A3Eu: return xnet_guest_sub_003E0A3E;
     case 0x003E12EAu: return xnet_guest_sub_003E12EA;
+    case 0x002292C0u: return xnet_guest_sub_002292C0;
     case 0x003BDFD7u: return xnet_guest_sub_003BDFD7;
     case 0x003BE0D4u: return xnet_guest_sub_003BE0D4;
     case 0x003BD9C0u: return xnet_guest_sub_003BD9C0;
