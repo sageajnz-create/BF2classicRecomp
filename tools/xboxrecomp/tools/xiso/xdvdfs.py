@@ -62,12 +62,17 @@ class Xiso:
     def __init__(self, path):
         self.path = path
         self._f = open(path, "rb")
-        self.base = self._find_base()
-        self._f.seek(self.base + 32 * SECTOR)
-        desc = self._f.read(SECTOR)
-        if not desc.startswith(MAGIC):
-            raise XisoError("no XDVDFS descriptor at base 0x%X" % self.base)
-        self.root_sector, self.root_size = struct.unpack_from("<II", desc, 0x14)
+        try:
+            self._size = os.fstat(self._f.fileno()).st_size
+            self.base = self._find_base()
+            self._f.seek(self.base + 32 * SECTOR)
+            desc = self._f.read(SECTOR)
+            if len(desc) < 0x1C or not desc.startswith(MAGIC):
+                raise XisoError("invalid XDVDFS descriptor at base 0x%X" % self.base)
+            self.root_sector, self.root_size = struct.unpack_from("<II", desc, 0x14)
+        except BaseException:
+            self._f.close()
+            raise
 
     def close(self):
         self._f.close()
@@ -103,6 +108,8 @@ class Xiso:
         because a malformed or padded tree link would otherwise drop whole
         subtrees silently -- and losing a file quietly is worse than being slow.
         """
+        if size > 16 * 1024 * 1024 or (size and self.base + sector * SECTOR + size > self._size):
+            raise XisoError("invalid directory extent in Xbox disc image")
         data = self._read_at(sector, size)
         entries = []
         for base in range(0, len(data), SECTOR):

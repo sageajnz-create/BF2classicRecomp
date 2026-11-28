@@ -4,22 +4,31 @@
 
 | Target | Evidence | Release status |
 | --- | --- | --- |
-| Windows x64 | An earlier build completed Coruscant Conquest. Five existing CTest binaries passed on November 28, 2026. The staged executable is older than the executable in the build tree. | First candidate. The exact package still needs a fresh-install and full-match check. |
-| Native Linux x64 | The CachyOS smoke log records OpenGL 4.6 initialization on the RX 6650 XT. The handoff records a black frame. The software renderer reached the frontend and logged about 9 flips per second. | Preview development continues. A visible playthrough and performance measurements are pending. |
+| Windows x64 | Local `v0.1.0-preview.4` adds the post-`preview.3` stereo audio fixes and restores render timing. The live overlay showed 59.4 FPS across a five-second window at the 60 FPS setting. All four tabs rendered and the test persisted input, volume, mute, and port offset. | Local release candidate. Player listening, physical controller acceptance and catalog installation are pending. |
+| Native Linux x64 | The OpenGL vertex program fix restored visible output under Mesa llvmpipe in WSL. The native overlay rendered all four tabs and saved the tested settings. Renderer component tests passed with GLSL JIT enabled and disabled. | Experimental OpenGL build. Native hardware visual and performance acceptance is pending. |
 | Proton and Wine | An older Wine/DXVK smoke test reached offline combat. The newer CachyOS log records flips during startup. | A complete hardware playthrough on the target configuration is pending. |
 
-The CachyOS flip counters measure presentation activity. Use gameplay footage and frame timings from a real match to assess rendered output and performance. See the [port handoff](../HANDOFF.md) and [port history](history/port-log.md) for earlier results.
+The historical CachyOS flip counters measure presentation activity. Use frame timings from a real match to assess gameplay performance. See the [port handoff](../HANDOFF.md) and [port history](history/port-log.md) for earlier results.
 
-## Windows package for manual setup
+The Windows desktop hub was checked in Edge and in its native WebView2 window. The native hub launched an isolated test executable, received its exit event, captured more than 4 MiB of process output, and displayed the expected 40-line log tail. The live runtime smoke verified F1 and Home, Enter suppression while the overlay was open, and settings persistence across restart. The local runtime evidence is under `logs/overlay-smoke/run-klhejvq2/`.
 
-The [launcher manifest](../recomplauncher.json) names the Windows executable and tracks the default save directory. It assumes `default.xbe`, `Data/`, and `media/` are placed directly in the install directory so the runtime uses `{install}/saves`. See the [disc extraction instructions](BUILD.md#game-files).
+## Windows setup and packaging
 
-- Place `recomplauncher.json` beside `swbf2_recomp.exe` at the root of a Windows x64 ZIP. Use an asset name such as `BF2classicRecomp-v0.1.0-Windows-x64.zip`.
-- Start with an empty staging directory. Include runtime files and setup instructions. Keep the Xbox disc image, extracted assets, local saves, logs, and debug symbols outside the archive.
-- Keep the live `bf2_recomp.ini` outside the archive. The current CMake install stages a default INI under that filename. Package it as a separately named template so updates preserve player settings.
-- Validate the manifest in RecompLauncher and test from a clean install with a user-supplied Xbox disc dump. Check cold startup, an offline match through the results screen, audio, keyboard and mouse, controller input, and persistence after restart. Verify an update preserves saves and settings.
+The [player quickstart](WINDOWS_QUICKSTART.md) ships in the ZIP. The setup executable has its own Python and Tk runtime. It verifies the known Xbox executable, imports the player's ISO or extracted disc folder, and opens the game. Subsequent launches reuse the imported files. Keep the live INI, disc files, and saves in the same directory when updating.
 
-Easy Setup requires an import step for the complete extracted disc. The manifest currently covers manual setup and launch. Verified disc hashes, editable settings in RecompLauncher, and Linux packaging still need integration and verification.
+Build from the repository root on Windows with 64-bit Python 3.14 and Tkinter. Set `$vcRuntime` to the x64 `vcruntime140.dll` in your Visual Studio REDIST directory. [Microsoft app-local deployment guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
+
+```powershell
+python -m venv out/windows-release/tools
+& out/windows-release/tools/Scripts/python.exe -m pip install -r tools/windows_requirements.txt
+& out/windows-release/tools/Scripts/python.exe tools/build_windows_release.py `
+  --runtime bf2_recomp/build/Release/swbf2_recomp.exe `
+  --vc-runtime $vcRuntime --version v0.1.0-preview.4
+```
+
+The builder accepts an existing Windows x64 game executable and creates an allowlisted ZIP in `out/windows-release/`. The ZIP contains the setup application, game runtime, a Visual C++ DLL, a configuration template, quickstart, manifest, and notices. The existing CMake install remains available for development and Wine packaging.
+
+The [launcher manifest](../recomplauncher.json) points to the same graphical setup application and declares the save locations. The schema check passed. RecompLauncher Easy Setup and an install from the catalog still need testing through the actual launcher.
 
 ## Catalog submission
 
