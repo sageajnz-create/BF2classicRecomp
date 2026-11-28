@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include "recomp_types.h"
+#include "xnet_hle.h"
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -191,6 +192,61 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
         return sub_0041EFE6_hook;
     if (xbox_va == 0x0043CF84u)
         return sub_0043CF84;
+
+    /* Native WinSock2 / Xbox XNet / XOnline HLE entry overrides */
+    switch (xbox_va) {
+    case 0x003E043Au: return xnet_guest_sub_003E043A;
+    case 0x003E0445u: return xnet_guest_sub_003E0445;
+    case 0x003E0450u: return xnet_guest_sub_003E0450;
+    case 0x003E045Bu: return xnet_guest_sub_003E045B;
+    case 0x003E0494u: return xnet_guest_sub_003E0494;
+    case 0x003E04A3u: return xnet_guest_sub_003E04A3;
+    case 0x003E04BFu: return xnet_guest_sub_003E04BF;
+    case 0x003E04CAu: return xnet_guest_sub_003E04CA;
+    case 0x003E04D5u: return xnet_guest_sub_003E04D5;
+    case 0x003E04E0u: return xnet_guest_sub_003E04E0;
+    case 0x003E04F6u: return xnet_guest_sub_003E04F6;
+    case 0x003E0501u: return xnet_guest_sub_003E0501;
+    case 0x003E0510u: return xnet_guest_sub_003E0510;
+    case 0x003E051Bu: return xnet_guest_sub_003E051B;
+    case 0x003E0526u: return xnet_guest_sub_003E0526;
+    case 0x003E0535u: return xnet_guest_sub_003E0535;
+    case 0x003E054Fu: return xnet_guest_sub_003E054F;
+    case 0x003E055Eu: return xnet_guest_sub_003E055E;
+    case 0x003E056Du: return xnet_guest_sub_003E056D;
+    case 0x003E0587u: return xnet_guest_sub_003E0587;
+    case 0x003E0660u: return xnet_guest_sub_003E0660;
+    case 0x003E0682u: return xnet_guest_sub_003E0682;
+    case 0x003E068Du: return xnet_guest_sub_003E068D;
+    case 0x003E0698u: return xnet_guest_sub_003E0698;
+    case 0x003E08A9u: return xnet_guest_sub_003E08A9;
+    case 0x003E08C0u: return xnet_guest_sub_003E08C0;
+    case 0x003E09AEu: return xnet_guest_sub_003E09AE;
+    case 0x003E0A3Eu: return xnet_guest_sub_003E0A3E;
+    case 0x003E12EAu: return xnet_guest_sub_003E12EA;
+    case 0x003BDFD7u: return xnet_guest_sub_003BDFD7;
+    case 0x003BE0D4u: return xnet_guest_sub_003BE0D4;
+    case 0x003BD9C0u: return xnet_guest_sub_003BD9C0;
+    case 0x003BD9CBu: return xnet_guest_sub_003BD9CB;
+    case 0x003BD9D6u: return xnet_guest_sub_003BD9D6;
+    case 0x003BD9E1u: return xnet_guest_sub_003BD9E1;
+    case 0x003BD9F0u: return xnet_guest_sub_003BD9F0;
+    case 0x003BD9FBu: return xnet_guest_sub_003BD9FB;
+    case 0x003BDA06u: return xnet_guest_sub_003BDA06;
+    case 0x003BDA11u: return xnet_guest_sub_003BDA11;
+    case 0x003BDA1Cu: return xnet_guest_sub_003BDA1C;
+    case 0x003BDA27u: return xnet_guest_sub_003BDA27;
+    case 0x003BDA32u: return xnet_guest_sub_003BDA32;
+    case 0x003BDA4Cu: return xnet_guest_sub_003BDA4C;
+    case 0x003BDA87u: return xnet_guest_sub_003BDA87;
+    case 0x003BDAA5u: return xnet_guest_sub_003BDAA5;
+    case 0x003BDAB4u: return xnet_guest_sub_003BDAB4;
+    case 0x003BDABFu: return xnet_guest_sub_003BDABF;
+    case 0x003BDACAu: return xnet_guest_sub_003BDACA;
+    case 0x003BDAD5u: return xnet_guest_sub_003BDAD5;
+    default: break;
+    }
+
     return NULL;
 }
 

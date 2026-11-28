@@ -131,6 +131,52 @@ static int rule_match(const char* path, const path_rule* r)
     return skip;
 }
 
+/*
+ * Match Xbox DLC content paths so custom/unlocked addon maps placed in
+ * <game_dir>/addon/<mod_id>/... are visible through T:\$c and
+ * \Device\Harddisk0\Partition1\TDATA\<titleid>\$c.
+ */
+static const char *match_dlc_addon_rest(const char *path)
+{
+    const char *p = NULL;
+    int skip = match_prefix(path, "\\Device\\Harddisk0\\Partition1\\TDATA\\");
+    if (skip) {
+        p = path + skip;
+        while (*p && *p != '\\' && *p != '/')
+            p++;
+        if (*p == '\\' || *p == '/') {
+            int cskip = match_prefix(p + 1, "$c");
+            if (cskip && (p[1 + cskip] == '\0' || p[1 + cskip] == '\\' || p[1 + cskip] == '/'))
+                p = p + 1 + cskip;
+            else
+                p = NULL;
+        } else {
+            p = NULL;
+        }
+    } else if ((skip = match_prefix(path, "\\??\\T:\\$c")) != 0 &&
+               (path[skip] == '\0' || path[skip] == '\\' || path[skip] == '/')) {
+        p = path + skip;
+    } else if ((skip = match_prefix(path, "T:\\$c")) != 0 &&
+               (path[skip] == '\0' || path[skip] == '\\' || path[skip] == '/')) {
+        p = path + skip;
+    }
+    if (!p)
+        return NULL;
+    while (*p == '\\' || *p == '/')
+        p++;
+    return p;
+}
+
+static const char *get_valid_active_mod(void)
+{
+    const char *m = getenv("RECOMP_ACTIVE_MOD");
+    if (!m || !*m || strcmp(m, "none") == 0 || strcmp(m, "all") == 0 || strcmp(m, "*") == 0)
+        return NULL;
+    if (strstr(m, "..") || strchr(m, '\\') || strchr(m, '/'))
+        return NULL;
+    return m;
+}
+
 /* Saves left in the game dir. Builds before the UDATA/TDATA rules sent all
  * of Partition1 there, so a player's saves may be in <game_dir>/UDATA. With
  * RECOMP_SAVE_DIR unset, no UDATA in the save dir and one in the game dir,
@@ -585,6 +631,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     const WCHAR* base_dir  = NULL;
     const char*  sub_dir   = NULL;
     int          skip;
+    int          from_dlc_addon = 0;
 
     if (!xbox_path || !host_path_buf || buf_size == 0)
         return FALSE;
@@ -602,6 +649,22 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
         fprintf(stderr, "  [PATH] %s -> partition image\n", xbox_path);
         fflush(stderr);
         return TRUE;
+    }
+
+    {
+        const char *dlc_rest = match_dlc_addon_rest(xbox_path);
+        if (dlc_rest) {
+            WCHAR addon_dir[MAX_PATH];
+            swprintf_s(addon_dir, MAX_PATH, L"%s\\addon", s_game_dir);
+            DWORD attr = GetFileAttributesW(addon_dir);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                remainder = dlc_rest;
+                base_dir  = s_game_dir;
+                sub_dir   = "\\addon";
+                from_dlc_addon = 1;
+                goto translate;
+            }
+        }
     }
 
     for (int i = 0; i < PATH_RULE_COUNT; i++) {
@@ -637,10 +700,12 @@ translate:
             MultiByteToWideChar(CP_ACP, 0, sub_dir, -1, sub_wide, MAX_PATH);
             swprintf_s(host_path_buf, buf_size, L"%s%s\\%s", base_dir, sub_wide, remainder_wide);
 
-            WCHAR dir_path[MAX_PATH];
-            swprintf_s(dir_path, MAX_PATH, L"%s%s", base_dir, sub_wide);
-            CreateDirectoryW(base_dir, NULL);
-            CreateDirectoryW(dir_path, NULL);
+            if (!from_dlc_addon) {
+                WCHAR dir_path[MAX_PATH];
+                swprintf_s(dir_path, MAX_PATH, L"%s%s", base_dir, sub_wide);
+                CreateDirectoryW(base_dir, NULL);
+                CreateDirectoryW(dir_path, NULL);
+            }
         } else {
             swprintf_s(host_path_buf, buf_size, L"%s\\%s", base_dir, remainder_wide);
         }
@@ -654,6 +719,39 @@ translate:
             while (n > 1 && (host_path_buf[n - 1] == L'\\'
                              || host_path_buf[n - 1] == L'/'))
                 host_path_buf[--n] = L'\0';
+        }
+
+        /* Support addon/<mod>/Data/_LVL_XBOX/... when Xbox DLC probes addon/<mod>/_LVL_XBOX/... */
+        if (from_dlc_addon && GetFileAttributesW(host_path_buf) == INVALID_FILE_ATTRIBUTES) {
+            WCHAR *sep = wcschr(remainder_wide, L'\\');
+            if (sep && sep > remainder_wide && sep[1] != L'\0') {
+                WCHAR alt_buf[MAX_PATH];
+                swprintf_s(alt_buf, MAX_PATH, L"%s\\addon\\%.*s\\Data\\%s",
+                           s_game_dir, (int)(sep - remainder_wide), remainder_wide, sep + 1);
+                size_t an = wcslen(alt_buf);
+                while (an > 1 && (alt_buf[an - 1] == L'\\' || alt_buf[an - 1] == L'/'))
+                    alt_buf[--an] = L'\0';
+                if (GetFileAttributesW(alt_buf) != INVALID_FILE_ATTRIBUTES)
+                    wcsncpy_s(host_path_buf, buf_size, alt_buf, _TRUNCATE);
+            }
+        }
+
+        /* Optional active mod file overlay (-mod <id> / RECOMP_ACTIVE_MOD) for game assets */
+        if (!from_dlc_addon && base_dir == s_game_dir && sub_dir == NULL && remainder_wide[0] != L'\0') {
+            const char *active_mod = get_valid_active_mod();
+            if (active_mod) {
+                WCHAR mod_wide[MAX_PATH];
+                WCHAR mod_buf[MAX_PATH];
+                MultiByteToWideChar(CP_UTF8, 0, active_mod, -1, mod_wide, MAX_PATH);
+                swprintf_s(mod_buf, MAX_PATH, L"%s\\addon\\%s\\%s",
+                           s_game_dir, mod_wide, remainder_wide);
+                size_t mn = wcslen(mod_buf);
+                while (mn > 1 && (mod_buf[mn - 1] == L'\\' || mod_buf[mn - 1] == L'/'))
+                    mod_buf[--mn] = L'\0';
+                DWORD mattr = GetFileAttributesW(mod_buf);
+                if (mattr != INVALID_FILE_ATTRIBUTES && !(mattr & FILE_ATTRIBUTE_DIRECTORY))
+                    wcsncpy_s(host_path_buf, buf_size, mod_buf, _TRUNCATE);
+            }
         }
 
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %S", xbox_path, host_path_buf);
@@ -875,6 +973,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     const char* base_dir  = NULL;
     const char* sub_dir   = NULL;
     int         skip;
+    int         from_dlc_addon = 0;
 
     if (!xbox_path || !host_path_buf || buf_size == 0)
         return FALSE;
@@ -896,6 +995,22 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
             fprintf(stderr, "  [PATH] %s -> partition image\n", xbox_path);
             fflush(stderr);
             return TRUE;
+        }
+    }
+
+    {
+        const char *dlc_rest = match_dlc_addon_rest(xbox_path);
+        if (dlc_rest) {
+            char addon_dir[MAX_PATH];
+            struct stat st;
+            snprintf(addon_dir, sizeof(addon_dir), "%s/addon", s_game_dir);
+            if (stat(addon_dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+                remainder = dlc_rest;
+                base_dir  = s_game_dir;
+                sub_dir   = "/addon";
+                from_dlc_addon = 1;
+                goto translate;
+            }
         }
     }
 
@@ -930,10 +1045,12 @@ translate:
             snprintf(host_path_buf, buf_size, "%s%s/%s",
                      base_dir, sub_dir, remainder_posix);
 
-            /* Ensure the save directory tree exists. */
-            char dir_path[MAX_PATH];
-            snprintf(dir_path, sizeof(dir_path), "%s%s", base_dir, sub_dir);
-            mkdir_p(dir_path);
+            if (!from_dlc_addon) {
+                /* Ensure the save directory tree exists. */
+                char dir_path[MAX_PATH];
+                snprintf(dir_path, sizeof(dir_path), "%s%s", base_dir, sub_dir);
+                mkdir_p(dir_path);
+            }
         } else {
             snprintf(host_path_buf, buf_size, "%s/%s", base_dir, remainder_posix);
         }
@@ -944,6 +1061,38 @@ translate:
                 host_path_buf[--n] = '\0';
         }
         fold_case(host_path_buf, strlen(base_dir));
+
+        if (from_dlc_addon) {
+            struct stat st;
+            if (lstat(host_path_buf, &st) != 0) {
+                char *sep = strchr(remainder_posix, '/');
+                if (sep && sep > remainder_posix && sep[1] != '\0') {
+                    char alt_buf[MAX_PATH];
+                    snprintf(alt_buf, sizeof(alt_buf), "%s/addon/%.*s/Data/%s",
+                             s_game_dir, (int)(sep - remainder_posix), remainder_posix, sep + 1);
+                    size_t an = strlen(alt_buf);
+                    while (an > 1 && alt_buf[an - 1] == '/')
+                        alt_buf[--an] = '\0';
+                    fold_case(alt_buf, strlen(s_game_dir));
+                    if (lstat(alt_buf, &st) == 0)
+                        snprintf(host_path_buf, buf_size, "%s", alt_buf);
+                }
+            }
+        } else if (base_dir == s_game_dir && sub_dir == NULL && remainder_posix[0] != '\0') {
+            const char *active_mod = get_valid_active_mod();
+            if (active_mod) {
+                char mod_buf[MAX_PATH];
+                struct stat st;
+                snprintf(mod_buf, sizeof(mod_buf), "%s/addon/%s/%s",
+                         s_game_dir, active_mod, remainder_posix);
+                size_t mn = strlen(mod_buf);
+                while (mn > 1 && mod_buf[mn - 1] == '/')
+                    mod_buf[--mn] = '\0';
+                fold_case(mod_buf, strlen(s_game_dir));
+                if (stat(mod_buf, &st) == 0 && S_ISREG(st.st_mode))
+                    snprintf(host_path_buf, buf_size, "%s", mod_buf);
+            }
+        }
 
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
         /* As the Win32 backend does: the bridge reads back the host path

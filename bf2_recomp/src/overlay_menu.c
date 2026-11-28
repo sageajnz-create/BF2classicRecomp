@@ -3,23 +3,37 @@
 #include "overlay_menu.h"
 #include "overlay_draw.h"
 #include "overlay_config.h"
+#include "xnet_hle.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <d3d11.h>
+#ifdef _WIN32
 #include <d3dcompiler.h>
+#else
+#include "gpu_shader_jit_gl.h"
+extern void xbox_FramebufferWindowLockOverlay(void);
+extern void xbox_FramebufferWindowUnlockOverlay(void);
+#endif
 
 extern void xbox_InputKeysClear(void);
+extern void gpu_world_get_telemetry(double *out_fps, double *out_frame_ms,
+                                    uint32_t *out_res_scale, uint32_t *out_draws_in_frame,
+                                    uint64_t *out_total_draws);
 
 typedef enum {
     TAB_DISPLAY = 0,
     TAB_CONTROLS = 1,
     TAB_TELEMETRY = 2,
+    TAB_NETWORK = 3,
     TAB_COUNT
 } OverlayTab;
 
+static int s_dragging_tab = -1;
+
 static struct {
+#ifdef _WIN32
     ID3D11Device           *device;
     ID3D11DeviceContext    *context;
     ID3D11VertexShader     *vs;
@@ -31,6 +45,13 @@ static struct {
     ID3D11ShaderResourceView *atlas_srv;
     ID3D11SamplerState     *sampler;
     ID3D11BlendState       *blend_state;
+#else
+    GLuint                  gl_program;
+    GLuint                  gl_vao;
+    GLuint                  gl_vbo;
+    GLuint                  gl_atlas;
+    GLint                   gl_screen_dim;
+#endif
 
     bool                    is_open;
     OverlayTab              active_tab;
@@ -51,6 +72,7 @@ static struct {
     OverlayBatch            batch;
 } s_overlay = {0};
 
+#ifdef _WIN32
 /* HLSL for 2D UI presentation */
 static const char s_overlay_hlsl[] =
     "cbuffer ScreenParams : register(b0) {\n"
@@ -82,20 +104,55 @@ static const char s_overlay_hlsl[] =
     "    float a = g_atlas.Sample(g_sampler, input.uv).r;\n"
     "    return input.col * float4(1.0, 1.0, 1.0, a);\n"
     "}\n";
+#endif
 
 bool overlay_is_open(void)
 {
+#ifdef _WIN32
     return s_overlay.is_open;
+#else
+    return __atomic_load_n(&s_overlay.is_open, __ATOMIC_RELAXED);
+#endif
+}
+
+bool overlay_hud_visible(void)
+{
+    return !overlay_is_open() && s_overlay.config.show_fps != 0;
+}
+
+static void sync_config_from_env(OverlayConfig *cfg)
+{
+    const char *e;
+    if (!cfg) return;
+    if ((e = getenv("RECOMP_SHOW_FPS")) != NULL && *e) cfg->show_fps = (e[0] != '0');
+    if ((e = getenv("RECOMP_AUDIO_VOLUME")) != NULL && *e) cfg->audio_volume = atoi(e);
+    if ((e = getenv("RECOMP_AUDIO_MUTE")) != NULL && *e) cfg->audio_mute = (atoi(e) != 0);
+    if ((e = getenv("RECOMP_PLAYER_NAME")) != NULL && *e) {
+        strncpy(cfg->player_name, e, sizeof(cfg->player_name) - 1);
+        cfg->player_name[sizeof(cfg->player_name) - 1] = '\0';
+    }
+    if ((e = getenv("RECOMP_SESSION_NAME")) != NULL && *e) {
+        strncpy(cfg->session_name, e, sizeof(cfg->session_name) - 1);
+        cfg->session_name[sizeof(cfg->session_name) - 1] = '\0';
+    }
+    if ((e = getenv("RECOMP_NET_PORT_BASE")) != NULL && *e) cfg->net_port_base = atoi(e);
+    overlay_config_clamp(cfg);
 }
 
 void overlay_set_open(bool open)
 {
-    if (s_overlay.is_open != open) {
+    if (overlay_is_open() != open) {
+#ifdef _WIN32
         s_overlay.is_open = open;
+#else
+        __atomic_store_n(&s_overlay.is_open, open, __ATOMIC_RELAXED);
+#endif
         if (open) {
             xbox_InputKeysClear();
             overlay_config_load(&s_overlay.config, "bf2_recomp.ini");
+            sync_config_from_env(&s_overlay.config);
             s_overlay.dragging_slider = -1;
+            s_dragging_tab = -1;
             s_overlay.status_msg[0] = '\0';
         } else {
             overlay_config_save(&s_overlay.config, "bf2_recomp.ini");
@@ -106,7 +163,7 @@ void overlay_set_open(bool open)
 
 void overlay_toggle(void)
 {
-    overlay_set_open(!s_overlay.is_open);
+    overlay_set_open(!overlay_is_open());
 }
 
 OverlayConfig *overlay_get_config(void)
@@ -114,6 +171,14 @@ OverlayConfig *overlay_get_config(void)
     return &s_overlay.config;
 }
 
+static void load_overlay_config(void)
+{
+    overlay_config_defaults(&s_overlay.config);
+    overlay_config_load(&s_overlay.config, "bf2_recomp.ini");
+    sync_config_from_env(&s_overlay.config);
+}
+
+#ifdef _WIN32
 bool overlay_init(ID3D11Device *device, ID3D11DeviceContext *context)
 {
     if (!device || !context) return false;
@@ -121,8 +186,7 @@ bool overlay_init(ID3D11Device *device, ID3D11DeviceContext *context)
 
     s_overlay.device = device;
     s_overlay.context = context;
-    overlay_config_defaults(&s_overlay.config);
-    overlay_config_load(&s_overlay.config, "bf2_recomp.ini");
+    load_overlay_config();
 
     /* 1. Compile Shaders */
     ID3DBlob *vs_blob = NULL, *ps_blob = NULL;
@@ -232,6 +296,7 @@ void overlay_shutdown(void)
     if (s_overlay.ps)          { ID3D11PixelShader_Release(s_overlay.ps); s_overlay.ps = NULL; }
     if (s_overlay.vs)          { ID3D11VertexShader_Release(s_overlay.vs); s_overlay.vs = NULL; }
 }
+#endif
 
 void overlay_next_tab(void)
 {
@@ -245,10 +310,20 @@ void overlay_prev_tab(void)
     s_overlay.selected_row = 0;
 }
 
+static int tab_max_rows(OverlayTab tab)
+{
+    switch (tab) {
+        case TAB_DISPLAY:   return 6;
+        case TAB_CONTROLS:  return 7;
+        case TAB_TELEMETRY: return 2;
+        case TAB_NETWORK:   return 1;
+        default:            return 1;
+    }
+}
+
 void overlay_navigate(int delta_row)
 {
-    int max_rows = (s_overlay.active_tab == TAB_DISPLAY) ? 5 :
-                   (s_overlay.active_tab == TAB_CONTROLS) ? 7 : 2;
+    int max_rows = tab_max_rows(s_overlay.active_tab);
     s_overlay.selected_row += delta_row;
     if (s_overlay.selected_row < 0) s_overlay.selected_row = max_rows - 1;
     if (s_overlay.selected_row >= max_rows) s_overlay.selected_row = 0;
@@ -261,12 +336,12 @@ void overlay_adjust_value(int delta)
         switch (s_overlay.selected_row) {
             case 0: c->res_scale = (c->res_scale + delta); break;
             case 1: {
-                static const char *aspects[] = { "16:9", "4:3", "21:9", "32:9" };
+                static const char *aspects[] = { "16:9", "4:3", "16:10", "21:9", "32:9" };
                 int idx = 0;
-                for (int i = 0; i < 4; i++) {
+                for (int i = 0; i < 5; i++) {
                     if (!strcmp(c->aspect, aspects[i])) { idx = i; break; }
                 }
-                idx = (idx + delta + 4) % 4;
+                idx = (idx + delta + 5) % 5;
                 strncpy(c->aspect, aspects[idx], sizeof(c->aspect) - 1);
                 break;
             }
@@ -282,6 +357,7 @@ void overlay_adjust_value(int delta)
                 break;
             }
             case 4: c->cas = !c->cas; break;
+            case 5: c->show_fps = !c->show_fps; break;
         }
     } else if (s_overlay.active_tab == TAB_CONTROLS) {
         switch (s_overlay.selected_row) {
@@ -292,6 +368,21 @@ void overlay_adjust_value(int delta)
             case 4: c->mouse_smoothing = !c->mouse_smoothing; break;
             case 5: c->mouse_invert_y = !c->mouse_invert_y; break;
             case 6: c->mouse_full += delta * 4; break;
+        }
+    } else if (s_overlay.active_tab == TAB_TELEMETRY) {
+        switch (s_overlay.selected_row) {
+            case 0: c->audio_volume += delta * 5; break;
+            case 1: c->audio_mute = !c->audio_mute; break;
+        }
+    } else if (s_overlay.active_tab == TAB_NETWORK) {
+        if (s_overlay.selected_row == 0) {
+            static const int offsets[] = { 0, 1000, 2000, 3000 };
+            int idx = 0;
+            for (int i = 0; i < 4; i++) {
+                if (c->net_port_base == offsets[i]) { idx = i; break; }
+            }
+            idx = (idx + delta + 4) % 4;
+            c->net_port_base = offsets[idx];
         }
     }
     overlay_config_clamp(c);
@@ -322,6 +413,7 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
 
     if (!down) {
         s_overlay.dragging_slider = -1;
+        s_dragging_tab = -1;
         return;
     }
 
@@ -339,27 +431,19 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
         return;
     }
 
-    /* Tab buttons */
+    /* Tab buttons (4 tabs at x = mx + 20 + t * 150) */
     float tab_y = my + 38.0f;
     float tab_w = 140.0f;
-    if (point_in_rect(mouse_x, mouse_y, mx + 20.0f, tab_y, tab_w, 26.0f)) {
-        s_overlay.active_tab = TAB_DISPLAY;
-        s_overlay.selected_row = 0;
-        return;
-    }
-    if (point_in_rect(mouse_x, mouse_y, mx + 170.0f, tab_y, tab_w, 26.0f)) {
-        s_overlay.active_tab = TAB_CONTROLS;
-        s_overlay.selected_row = 0;
-        return;
-    }
-    if (point_in_rect(mouse_x, mouse_y, mx + 320.0f, tab_y, tab_w, 26.0f)) {
-        s_overlay.active_tab = TAB_TELEMETRY;
-        s_overlay.selected_row = 0;
-        return;
+    for (int t = 0; t < TAB_COUNT; t++) {
+        if (point_in_rect(mouse_x, mouse_y, mx + 20.0f + (float)t * 150.0f, tab_y, tab_w, 26.0f)) {
+            s_overlay.active_tab = (OverlayTab)t;
+            s_overlay.selected_row = 0;
+            return;
+        }
     }
 
-    /* Save to INI button */
-    float btn_w = 180.0f;
+    /* Footer buttons */
+    float btn_w = 200.0f;
     float btn_h = 30.0f;
     float save_btn_x = mx + 20.0f;
     float save_btn_y = my + mh - 44.0f;
@@ -372,6 +456,16 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
         return;
     }
 
+    /* Reset Defaults button */
+    float reset_btn_x = mx + 230.0f;
+    if (point_in_rect(mouse_x, mouse_y, reset_btn_x, save_btn_y, 150.0f, btn_h)) {
+        overlay_config_defaults(&s_overlay.config);
+        overlay_config_apply_to_runtime(&s_overlay.config);
+        strncpy(s_overlay.status_msg, "[*] RESTORED FACTORY DEFAULTS (UNSAVED UNTIL APPLY)", sizeof(s_overlay.status_msg) - 1);
+        s_overlay.status_timer = 150;
+        return;
+    }
+
     /* Close button */
     float close_btn_x = mx + mw - 140.0f;
     if (point_in_rect(mouse_x, mouse_y, close_btn_x, save_btn_y, 120.0f, btn_h)) {
@@ -380,10 +474,9 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
     }
 
     /* Row clicking & slider drag detection */
-    float content_y = my + 80.0f;
-    float row_h = 38.0f;
-    int max_rows = (s_overlay.active_tab == TAB_DISPLAY) ? 5 :
-                   (s_overlay.active_tab == TAB_CONTROLS) ? 7 : 0;
+    float content_y = my + 78.0f;
+    float row_h = 36.0f;
+    int max_rows = tab_max_rows(s_overlay.active_tab);
 
     for (int r = 0; r < max_rows; r++) {
         float ry = content_y + (float)r * row_h;
@@ -395,24 +488,16 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
             float control_w = mw - 360.0f;
             if (point_in_rect(mouse_x, mouse_y, control_x, ry, control_w, row_h - 4.0f)) {
                 if (s_overlay.active_tab == TAB_DISPLAY) {
-                    if (r == 2 || r == 4) {
-                        /* VSync or CAS toggle */
+                    if (r == 2 || r == 4 || r == 5) {
                         overlay_adjust_value(1);
                     } else {
-                        /* Multi-choice / slider */
-                        if (mouse_x < control_x + control_w * 0.5f) {
-                            overlay_adjust_value(-1);
-                        } else {
-                            overlay_adjust_value(1);
-                        }
+                        overlay_adjust_value(mouse_x < control_x + control_w * 0.5f ? -1 : 1);
                     }
                 } else if (s_overlay.active_tab == TAB_CONTROLS) {
                     if (r == 4 || r == 5) {
-                        /* Smoothing or Invert toggle */
                         overlay_adjust_value(1);
                     } else {
-                        /* Continuous sliders: compute ratio */
-                        float ratio = ((float)mouse_x - control_x) / control_w;
+                        float ratio = ((float)mouse_x - control_x) / (control_w - 70.0f);
                         if (ratio < 0.0f) ratio = 0.0f;
                         if (ratio > 1.0f) ratio = 1.0f;
                         OverlayConfig *c = &s_overlay.config;
@@ -424,7 +509,23 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
                         overlay_config_clamp(c);
                         overlay_config_apply_to_runtime(c);
                         s_overlay.dragging_slider = r;
+                        s_dragging_tab = TAB_CONTROLS;
                     }
+                } else if (s_overlay.active_tab == TAB_TELEMETRY) {
+                    if (r == 0) {
+                        float ratio = ((float)mouse_x - control_x) / (control_w - 70.0f);
+                        if (ratio < 0.0f) ratio = 0.0f;
+                        if (ratio > 1.0f) ratio = 1.0f;
+                        s_overlay.config.audio_volume = (int)(ratio * 100.0f + 0.5f);
+                        overlay_config_clamp(&s_overlay.config);
+                        overlay_config_apply_to_runtime(&s_overlay.config);
+                        s_overlay.dragging_slider = r;
+                        s_dragging_tab = TAB_TELEMETRY;
+                    } else {
+                        overlay_adjust_value(1);
+                    }
+                } else if (s_overlay.active_tab == TAB_NETWORK) {
+                    overlay_adjust_value(mouse_x < control_x + control_w * 0.5f ? -1 : 1);
                 }
             }
             break;
@@ -432,13 +533,45 @@ void overlay_on_mouse_click(int mouse_x, int mouse_y, bool down)
     }
 }
 
-void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, uint32_t screen_h)
+static const OverlayBatch *build_overlay_batch(uint32_t screen_w, uint32_t screen_h)
 {
-    if (!s_overlay.is_open || !s_overlay.device || !s_overlay.context) return;
-    if (!backbuffer_rtv || screen_w == 0 || screen_h == 0) return;
+    const bool is_open = overlay_is_open();
+    bool show_hud = overlay_hud_visible();
+    if ((!is_open && !show_hud) || screen_w == 0 || screen_h == 0)
+        return NULL;
 
     s_overlay.screen_w = screen_w;
     s_overlay.screen_h = screen_h;
+
+    double live_fps = 0.0, live_ms = 0.0;
+    uint32_t boot_res_scale = 2, draws_in_frame = 0;
+    uint64_t total_draws = 0;
+    gpu_world_get_telemetry(&live_fps, &live_ms, &boot_res_scale, &draws_in_frame, &total_draws);
+
+    XNetHleStatus net_status = {0};
+    if (!is_open || s_overlay.active_tab == TAB_NETWORK)
+        xnet_hle_get_status(&net_status);
+
+    OverlayBatch *b = &s_overlay.batch;
+    overlay_batch_clear(b);
+
+    if (!is_open) {
+        char hud[128];
+        if (net_status.active_sockets > 0) {
+            snprintf(hud, sizeof(hud), "%.1f FPS | %.1fms | %ux | %s P:%u",
+                     live_fps, live_ms, boot_res_scale,
+                     net_status.connect_target[0] ? "JOIN" : "LAN",
+                     net_status.peer_count);
+        } else {
+            snprintf(hud, sizeof(hud), "%.1f FPS | %.1fms | %ux HD%s",
+                     live_fps, live_ms, boot_res_scale,
+                     s_overlay.config.audio_mute ? " | MUTED" : "");
+        }
+        overlay_draw_rect(b, 12.0f, 12.0f, 316.0f, 22.0f, 0xB80B0E14);
+        overlay_draw_rect(b, 12.0f, 12.0f, 3.0f, 22.0f, 0xFF38BDF8);
+        overlay_draw_text(b, 20.0f, 17.0f, 1.0f, hud, 0xFFF8FAFC);
+        return b;
+    }
 
     /* Handle dragging slider update */
     float mw = 680.0f;
@@ -448,23 +581,24 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
     float control_x = mx + 320.0f;
     float control_w = mw - 360.0f;
 
-    if (s_overlay.mouse_down && s_overlay.dragging_slider >= 0 && s_overlay.active_tab == TAB_CONTROLS) {
-        float ratio = ((float)s_overlay.mouse_x - control_x) / control_w;
+    if (s_overlay.mouse_down && s_overlay.dragging_slider >= 0 && s_overlay.active_tab == (OverlayTab)s_dragging_tab) {
+        float ratio = ((float)s_overlay.mouse_x - control_x) / (control_w - 70.0f);
         if (ratio < 0.0f) ratio = 0.0f;
         if (ratio > 1.0f) ratio = 1.0f;
         OverlayConfig *c = &s_overlay.config;
         int r = s_overlay.dragging_slider;
-        if (r == 0) c->mouse_sens = 0.1f + ratio * (5.0f - 0.1f);
-        if (r == 1) c->mouse_sens_x = 0.1f + ratio * (5.0f - 0.1f);
-        if (r == 2) c->mouse_sens_y = 0.1f + ratio * (5.0f - 0.1f);
-        if (r == 3) c->deadzone = ratio * 0.5f;
-        if (r == 6) c->mouse_full = 8 + (int)(ratio * (128 - 8));
+        if (s_overlay.active_tab == TAB_CONTROLS) {
+            if (r == 0) c->mouse_sens = 0.1f + ratio * (5.0f - 0.1f);
+            if (r == 1) c->mouse_sens_x = 0.1f + ratio * (5.0f - 0.1f);
+            if (r == 2) c->mouse_sens_y = 0.1f + ratio * (5.0f - 0.1f);
+            if (r == 3) c->deadzone = ratio * 0.5f;
+            if (r == 6) c->mouse_full = 8 + (int)(ratio * (128 - 8));
+        } else if (s_overlay.active_tab == TAB_TELEMETRY && r == 0) {
+            c->audio_volume = (int)(ratio * 100.0f + 0.5f);
+        }
         overlay_config_clamp(c);
         overlay_config_apply_to_runtime(c);
     }
-
-    OverlayBatch *b = &s_overlay.batch;
-    overlay_batch_clear(b);
 
     /* 1. Translucent backdrop covering entire screen */
     overlay_draw_rect(b, 0.0f, 0.0f, (float)screen_w, (float)screen_h, 0x9006090F);
@@ -485,15 +619,15 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
 
     /* 3. Navigation Tabs */
     float tab_y = my + 38.0f;
-    const char *tabs[] = { "[ DISPLAY ]", "[ CONTROLS ]", "[ TELEMETRY ]" };
-    for (int t = 0; t < 3; t++) {
+    const char *tabs[] = { "[ DISPLAY ]", "[ CONTROLS ]", "[ AUDIO / SYS ]", "[ NETWORK ]" };
+    for (int t = 0; t < TAB_COUNT; t++) {
         float tx = mx + 20.0f + (float)t * 150.0f;
         bool is_active = (s_overlay.active_tab == (OverlayTab)t);
         bool is_hover = point_in_rect(s_overlay.mouse_x, s_overlay.mouse_y, tx, tab_y, 140.0f, 26.0f);
         uint32_t bg = is_active ? 0xFF38BDF8 : (is_hover ? 0xFF1E293B : 0xFF0F172A);
         uint32_t fg = is_active ? 0xFF0B0E14 : (is_hover ? 0xFFF8FAFC : 0xFF94A3B8);
         overlay_draw_rect(b, tx, tab_y, 140.0f, 26.0f, bg);
-        overlay_draw_text(b, tx + 16.0f, tab_y + 7.0f, 1.0f, tabs[t], fg);
+        overlay_draw_text(b, tx + 10.0f, tab_y + 7.0f, 1.0f, tabs[t], fg);
     }
 
     /* Content Area */
@@ -502,11 +636,12 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
     OverlayConfig *c = &s_overlay.config;
 
     if (s_overlay.active_tab == TAB_DISPLAY) {
-        struct { const char *label; char val[32]; } rows[5];
+        struct { const char *label; char val[48]; } rows[6];
         rows[0].label = "Internal 3D Resolution:";
-        snprintf(rows[0].val, sizeof(rows[0].val), "< %dx (%s) >", c->res_scale,
+        snprintf(rows[0].val, sizeof(rows[0].val), "< %dx (%s)%s >", c->res_scale,
                  c->res_scale == 1 ? "640x480" : c->res_scale == 2 ? "1280x960 HD" :
-                 c->res_scale == 3 ? "1920x1440 QHD" : "2560x1920 4K");
+                 c->res_scale == 3 ? "1920x1440 QHD" : "2560x1920 4K",
+                 (c->res_scale != (int)boot_res_scale) ? " [RESTART]" : "");
 
         rows[1].label = "Aspect Ratio Viewport:";
         snprintf(rows[1].val, sizeof(rows[1].val), "< %s >", c->aspect);
@@ -522,7 +657,10 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
         rows[4].label = "FidelityFX Sharpness (CAS):";
         snprintf(rows[4].val, sizeof(rows[4].val), "[ %s ]", c->cas ? "ON" : "OFF");
 
-        for (int r = 0; r < 5; r++) {
+        rows[5].label = "FPS & Status HUD Overlay:";
+        snprintf(rows[5].val, sizeof(rows[5].val), "[ %s ]", c->show_fps ? "ON" : "OFF");
+
+        for (int r = 0; r < 6; r++) {
             float ry = content_y + (float)r * row_h;
             bool is_selected = (s_overlay.selected_row == r);
             if (is_selected) {
@@ -530,7 +668,10 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
                 overlay_draw_rect_outline(b, mx + 16.0f, ry, mw - 32.0f, row_h - 4.0f, 1.0f, 0x8038BDF8);
             }
             overlay_draw_text(b, mx + 26.0f, ry + 10.0f, 1.0f, rows[r].label, 0xFFE2E8F0);
-            overlay_draw_text(b, control_x, ry + 10.0f, 1.0f, rows[r].val, 0xFF38BDF8);
+            uint32_t vc = 0xFF38BDF8;
+            if ((r == 2 && c->vsync) || (r == 4 && c->cas) || (r == 5 && c->show_fps))
+                vc = 0xFF10B981;
+            overlay_draw_text(b, control_x, ry + 10.0f, 1.0f, rows[r].val, vc);
         }
     } else if (s_overlay.active_tab == TAB_CONTROLS) {
         struct { const char *label; float val; float min_v; float max_v; int is_toggle; } rows[7] = {
@@ -582,44 +723,139 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
                 overlay_draw_text(b, control_x + sw + 10.0f, ry + 10.0f, 1.0f, val_str, 0xFF38BDF8);
             }
         }
+    } else if (s_overlay.active_tab == TAB_TELEMETRY) {
+        /* Audio Controls + Live GPU/Engine Telemetry */
+        for (int r = 0; r < 2; r++) {
+            float ry = content_y + (float)r * row_h;
+            if (s_overlay.selected_row == r) {
+                overlay_draw_rect(b, mx + 16.0f, ry, mw - 32.0f, row_h - 4.0f, 0x3038BDF8);
+                overlay_draw_rect_outline(b, mx + 16.0f, ry, mw - 32.0f, row_h - 4.0f, 1.0f, 0x8038BDF8);
+            }
+            if (r == 0) {
+                overlay_draw_text(b, mx + 26.0f, ry + 10.0f, 1.0f, "Master Game Audio Volume:", 0xFFE2E8F0);
+                float sw = control_w - 70.0f;
+                float sy = ry + 12.0f;
+                float ratio = (float)c->audio_volume / 100.0f;
+                overlay_draw_rect(b, control_x, sy, sw, 8.0f, 0xFF1E293B);
+                overlay_draw_rect_outline(b, control_x, sy, sw, 8.0f, 1.0f, 0xFF475569);
+                overlay_draw_rect(b, control_x, sy, sw * ratio, 8.0f, c->audio_mute ? 0xFF64748B : 0xFF38BDF8);
+                overlay_draw_rect(b, control_x + sw * ratio - 3.0f, sy - 3.0f, 6.0f, 14.0f, 0xFFF8FAFC);
+                char vs[16];
+                snprintf(vs, sizeof(vs), "%d%%", c->audio_volume);
+                overlay_draw_text(b, control_x + sw + 10.0f, ry + 10.0f, 1.0f, vs, 0xFF38BDF8);
+            } else {
+                overlay_draw_text(b, mx + 26.0f, ry + 10.0f, 1.0f, "Mute Game Audio (Software):", 0xFFE2E8F0);
+                overlay_draw_text(b, control_x, ry + 10.0f, 1.0f,
+                                  c->audio_mute ? "[ MUTED ]" : "[ ACTIVE ]",
+                                  c->audio_mute ? 0xFFEF4444 : 0xFF10B981);
+            }
+        }
+
+        overlay_draw_rect(b, mx + 20.0f, content_y + 78.0f, mw - 40.0f, 1.0f, 0xFF1E293B);
+
+        char l1[96], l2[96], l3[96], l4[96];
+        snprintf(l1, sizeof(l1), "LIVE PERF:  %.1f FPS (%.2f ms) | DRAWS/FRAME: %u | TOTAL: %llu",
+                 live_fps, live_ms, draws_in_frame, (unsigned long long)total_draws);
+#ifdef _WIN32
+        const char *renderer = "D3D11";
+        const char *shader_backend = "HLSL JIT (DXBC Cache)";
+#else
+        const char *renderer = "OpenGL";
+        const char *shader_backend = "GLSL JIT";
+#endif
+        snprintf(l2, sizeof(l2), "DISPLAY:    %s %ux (%ux%u) | Swap: %ux%u | Upscaler: %s",
+                 renderer, boot_res_scale, 640u * boot_res_scale, 480u * boot_res_scale,
+                 screen_w, screen_h, c->cas ? "FidelityFX CAS" : "Bilinear");
+        snprintf(l3, sizeof(l3), "AUDIO PIPE: MCPX APU Software Master Gain %d%% (%s)",
+                 c->audio_volume, c->audio_mute ? "MUTED" : "STREAMING");
+        snprintf(l4, sizeof(l4), "SHADERS:    %s", shader_backend);
+
+        overlay_draw_text(b, mx + 26.0f, content_y + 92.0f, 1.0f, l1, 0xFF38BDF8);
+        overlay_draw_text(b, mx + 26.0f, content_y + 118.0f, 1.0f, l2, 0xFFE2E8F0);
+        overlay_draw_text(b, mx + 26.0f, content_y + 144.0f, 1.0f, l3, 0xFFE2E8F0);
+        overlay_draw_text(b, mx + 26.0f, content_y + 170.0f, 1.0f, l4, 0xFFE2E8F0);
+        overlay_draw_text(b, mx + 26.0f, content_y + 202.0f, 1.0f,
+                          "HOTKEYS: F1/Home=Overlay | F9=Mouse Lock | F11=Fullscreen | F12=Shot", 0xFF94A3B8);
     } else {
-        /* Telemetry Tab */
-        overlay_draw_text(b, mx + 26.0f, content_y + 10.0f, 1.1f,
-                          "STAR WARS BATTLEFRONT II NATIVE RECOMPILATION", 0xFF38BDF8);
-        overlay_draw_text(b, mx + 26.0f, content_y + 40.0f, 1.0f,
-                          "Display Pipeline: Direct3D 11 Hardware Presentation", 0xFFE2E8F0);
-        overlay_draw_text(b, mx + 26.0f, content_y + 65.0f, 1.0f,
-                          "Shader Subsystem: HLSL Vertex & Pixel JIT Compiler with DXBC Cache", 0xFFE2E8F0);
-        overlay_draw_text(b, mx + 26.0f, content_y + 90.0f, 1.0f,
-                          "Visibility Culling: Hardware Early-Z UAV Atomic Counting", 0xFFE2E8F0);
-        overlay_draw_text(b, mx + 26.0f, content_y + 115.0f, 1.0f,
-                          "Input System: AAA Raw PC Mouse Look & Aim with Smooth Deadzone", 0xFFE2E8F0);
-        overlay_draw_text(b, mx + 26.0f, content_y + 145.0f, 1.0f,
-                          "Hotkeys: F1=Overlay Menu | F9=Mouse Lock | F11=Fullscreen | F12=Screenshot", 0xFF94A3B8);
+        /* TAB_NETWORK: Live XNet HLE & LAN Multiplayer Status */
+        float ry = content_y;
+        if (s_overlay.selected_row == 0) {
+            overlay_draw_rect(b, mx + 16.0f, ry, mw - 32.0f, row_h - 4.0f, 0x3038BDF8);
+            overlay_draw_rect_outline(b, mx + 16.0f, ry, mw - 32.0f, row_h - 4.0f, 1.0f, 0x8038BDF8);
+        }
+        overlay_draw_text(b, mx + 26.0f, ry + 10.0f, 1.0f, "Port Offset (Applies After Restart):", 0xFFE2E8F0);
+        char port_str[32];
+        snprintf(port_str, sizeof(port_str), "< +%d %s>",
+                 c->net_port_base, c->net_port_base == 0 ? "(STD)" : "(OFFSET)");
+        overlay_draw_text(b, control_x, ry + 10.0f, 1.0f, port_str, 0xFF38BDF8);
+
+        overlay_draw_rect(b, mx + 20.0f, content_y + 42.0f, mw - 40.0f, 1.0f, 0xFF1E293B);
+
+        char n1[96], n2[96], n3[96], n4[96], n5[96], n6[96];
+        snprintf(n1, sizeof(n1), "PROFILE:   Callsign: %s | Session: %s",
+                 c->player_name, c->session_name);
+        snprintf(n2, sizeof(n2), "ADDRESS:   LAN IPv4: %s | Virtual XNADDR: %s",
+                 net_status.local_ip_str[0] ? net_status.local_ip_str : "0.0.0.0",
+                 net_status.virtual_ip_str[0] ? net_status.virtual_ip_str : "127.0.0.1");
+        snprintf(n3, sizeof(n3), "PORTS:     Game UDP: %u | VDP Voice: %u | Beacon: %u",
+                 net_status.bound_game_port ? net_status.bound_game_port : (uint16_t)(1000u + net_status.port_offset),
+                 (uint16_t)((net_status.bound_game_port ? net_status.bound_game_port : 1000u + net_status.port_offset) + 1u),
+                 net_status.bound_disc_port ? net_status.bound_disc_port : (uint16_t)(3658u + net_status.port_offset));
+        snprintf(n4, sizeof(n4), "XNET HLE:  %s | Sockets: %u | Peers: %u | Keys: %u",
+                 net_status.initialized ? "ACTIVE" : "STANDBY",
+                 net_status.active_sockets, net_status.peer_count, net_status.registered_keys);
+        snprintf(n5, sizeof(n5), "TRAFFIC:   TX: %llu pkts (%llu B) | RX: %llu pkts (%llu B)",
+                 (unsigned long long)net_status.packets_sent, (unsigned long long)net_status.bytes_sent,
+                 (unsigned long long)net_status.packets_recv, (unsigned long long)net_status.bytes_recv);
+        snprintf(n6, sizeof(n6), "TARGET:    %s",
+                 net_status.connect_target[0] ? net_status.connect_target : "Listening for System Link LAN & Direct IP");
+
+        overlay_draw_text(b, mx + 26.0f, content_y + 56.0f, 1.0f, n1, 0xFF38BDF8);
+        overlay_draw_text(b, mx + 26.0f, content_y + 82.0f, 1.0f, n2, 0xFFE2E8F0);
+        overlay_draw_text(b, mx + 26.0f, content_y + 108.0f, 1.0f, n3, 0xFFE2E8F0);
+        overlay_draw_text(b, mx + 26.0f, content_y + 134.0f, 1.0f, n4,
+                          net_status.initialized ? 0xFF10B981 : 0xFF94A3B8);
+        overlay_draw_text(b, mx + 26.0f, content_y + 160.0f, 1.0f, n5, 0xFFE2E8F0);
+        overlay_draw_text(b, mx + 26.0f, content_y + 186.0f, 1.0f, n6, 0xFF38BDF8);
+        overlay_draw_text(b, mx + 26.0f, content_y + 218.0f, 1.0f,
+                          "TIP: Use Desktop Launcher Server Browser to discover/join or host", 0xFF94A3B8);
     }
 
-    /* Footer Buttons & Status */
-    float btn_w = 210.0f;
+    if (s_overlay.status_timer > 0) {
+        s_overlay.status_timer--;
+        overlay_draw_text(b, mx + 20.0f, my + mh - 66.0f, 1.0f, s_overlay.status_msg, 0xFF10B981);
+    }
+
+    /* Footer Buttons */
+    float btn_w = 200.0f;
     float btn_h = 30.0f;
     float save_btn_x = mx + 20.0f;
     float save_btn_y = my + mh - 44.0f;
     bool hover_save = point_in_rect(s_overlay.mouse_x, s_overlay.mouse_y, save_btn_x, save_btn_y, btn_w, btn_h);
 
     overlay_draw_rect(b, save_btn_x, save_btn_y, btn_w, btn_h, hover_save ? 0xFF0284C7 : 0xFF38BDF8);
-    overlay_draw_text(b, save_btn_x + 16.0f, save_btn_y + 9.0f, 1.0f, "[ APPLY & SAVE TO INI ]", 0xFF0B0E14);
+    overlay_draw_text(b, save_btn_x + 14.0f, save_btn_y + 9.0f, 1.0f, "[ APPLY & SAVE TO INI ]", 0xFF0B0E14);
+
+    float reset_btn_x = mx + 230.0f;
+    bool hover_reset = point_in_rect(s_overlay.mouse_x, s_overlay.mouse_y, reset_btn_x, save_btn_y, 150.0f, btn_h);
+    overlay_draw_rect(b, reset_btn_x, save_btn_y, 150.0f, btn_h, hover_reset ? 0xFF334155 : 0xFF1E293B);
+    overlay_draw_text(b, reset_btn_x + 12.0f, save_btn_y + 9.0f, 1.0f, "[ RESET DEFAULTS ]", 0xFFF8FAFC);
 
     float close_btn_x = mx + mw - 140.0f;
     bool hover_close_btn = point_in_rect(s_overlay.mouse_x, s_overlay.mouse_y, close_btn_x, save_btn_y, 120.0f, btn_h);
     overlay_draw_rect(b, close_btn_x, save_btn_y, 120.0f, btn_h, hover_close_btn ? 0xFF334155 : 0xFF1E293B);
     overlay_draw_text(b, close_btn_x + 14.0f, save_btn_y + 9.0f, 1.0f, "[ CLOSE (ESC) ]", 0xFFF8FAFC);
 
-    if (s_overlay.status_timer > 0) {
-        s_overlay.status_timer--;
-        overlay_draw_text(b, save_btn_x + btn_w + 14.0f, save_btn_y + 9.0f, 1.0f, s_overlay.status_msg, 0xFF10B981);
-    }
+    return b;
+}
 
-    /* --- Direct3D 11 Draw Submission --- */
-    if (b->count == 0) return;
+#ifdef _WIN32
+void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, uint32_t screen_h)
+{
+    if (!backbuffer_rtv || !s_overlay.device || !s_overlay.context)
+        return;
+    const OverlayBatch *b = build_overlay_batch(screen_w, screen_h);
+    if (!b || b->count == 0) return;
     UINT vert_count = b->count > 1024 * 6 ? 1024 * 6 : b->count;
 
     /* Update dynamic vertex buffer */
@@ -672,3 +908,100 @@ void overlay_render(ID3D11RenderTargetView *backbuffer_rtv, uint32_t screen_w, u
     /* Draw full batch */
     ID3D11DeviceContext_Draw(s_overlay.context, vert_count, 0);
 }
+#else
+bool overlay_init_gl(void)
+{
+    static const char vertex[] =
+        "#version 430 core\n"
+        "layout(location = 0) in vec2 pos;\n"
+        "layout(location = 1) in vec2 uv;\n"
+        "layout(location = 2) in vec4 color;\n"
+        "uniform vec2 screen_dim;\n"
+        "out vec2 atlas_uv;\n"
+        "out vec4 vertex_color;\n"
+        "void main() {\n"
+        "    vec2 ndc = pos * 2.0 / screen_dim - 1.0;\n"
+        "    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);\n"
+        "    atlas_uv = uv;\n"
+        "    vertex_color = color;\n"
+        "}\n";
+    static const char fragment[] =
+        "#version 430 core\n"
+        "layout(binding = 0) uniform sampler2D atlas;\n"
+        "in vec2 atlas_uv;\n"
+        "in vec4 vertex_color;\n"
+        "layout(location = 0) out vec4 frag_color;\n"
+        "void main() {\n"
+        "    frag_color = vertex_color * vec4(1.0, 1.0, 1.0, texture(atlas, atlas_uv).r);\n"
+        "}\n";
+    GLuint vs = gpu_gl_compile_shader(GL_VERTEX_SHADER, vertex, "overlay vertex");
+    GLuint fs = gpu_gl_compile_shader(GL_FRAGMENT_SHADER, fragment, "overlay fragment");
+    GLuint program = vs && fs ? gpu_gl_link_shaders(vs, fs, "overlay") : 0;
+    if (vs) glDeleteShader(vs);
+    if (fs) glDeleteShader(fs);
+    if (!program)
+        return false;
+
+    s_overlay.gl_program = program;
+    s_overlay.gl_screen_dim = glGetUniformLocation(program, "screen_dim");
+    glGenVertexArrays(1, &s_overlay.gl_vao);
+    glGenBuffers(1, &s_overlay.gl_vbo);
+    glBindVertexArray(s_overlay.gl_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, s_overlay.gl_vbo);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(OverlayVertex),
+                          (const void *)offsetof(OverlayVertex, x));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(OverlayVertex),
+                          (const void *)offsetof(OverlayVertex, u));
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(OverlayVertex),
+                          (const void *)offsetof(OverlayVertex, color));
+
+    uint8_t atlas[128 * 128];
+    overlay_font_build_atlas(atlas, 128, 128);
+    glGenTextures(1, &s_overlay.gl_atlas);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s_overlay.gl_atlas);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 128, 128, 0, GL_RED, GL_UNSIGNED_BYTE, atlas);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    xbox_FramebufferWindowLockOverlay();
+    load_overlay_config();
+    overlay_batch_init(&s_overlay.batch, 512);
+    xbox_FramebufferWindowUnlockOverlay();
+    return true;
+}
+
+void overlay_render_gl(uint32_t screen_w, uint32_t screen_h)
+{
+    if (!s_overlay.gl_program)
+        return;
+
+    xbox_FramebufferWindowLockOverlay();
+    const OverlayBatch *b = build_overlay_batch(screen_w, screen_h);
+    if (b && b->count) {
+        glBindBuffer(GL_ARRAY_BUFFER, s_overlay.gl_vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)b->count * sizeof(OverlayVertex),
+                     b->vertices, GL_STREAM_DRAW);
+    }
+    uint32_t count = b ? b->count : 0;
+    xbox_FramebufferWindowUnlockOverlay();
+    if (!count)
+        return;
+
+    glUseProgram(s_overlay.gl_program);
+    glUniform2f(s_overlay.gl_screen_dim, (float)screen_w, (float)screen_h);
+    glBindVertexArray(s_overlay.gl_vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s_overlay.gl_atlas);
+    glBindSampler(0, 0);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
+}
+#endif

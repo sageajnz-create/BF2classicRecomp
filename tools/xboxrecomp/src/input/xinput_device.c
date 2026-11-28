@@ -13,10 +13,18 @@
 #include "xinput_xbox.h"
 #include "keyboard.h"
 #include "mkb_input.h"
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern int overlay_is_open(void);
+#if !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((weak)) bool overlay_is_open(void)
+{
+    return false;
+}
+#else
+extern bool overlay_is_open(void);
+#endif
 
 /* Merge the keyboard on top of a pad on port 0 rather than only standing in
  * for a missing one.
@@ -307,8 +315,19 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     SDL_GameController *c = controller_for_port_locked(dwPort);
     if (!c) {
         SDL_UnlockJoysticks();
-        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
-            return ERROR_SUCCESS;
+        if (dwPort == 0) {
+            int kb;
+            memset(pState, 0, sizeof *pState);
+            kb = xbox_InputKeyboardPoll(pState);
+            if (mkb_merge(dwPort, pState))
+                g_controller_connected[dwPort] = TRUE;
+            if (overlay_is_open()) {
+                memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+                return ERROR_SUCCESS;
+            }
+            if (kb || mkb_enabled())
+                return ERROR_SUCCESS;
+        }
         return ERROR_DEVICE_NOT_CONNECTED;
     }
 
@@ -355,8 +374,14 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
         (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
     SDL_UnlockJoysticks();
 
-    if (dwPort == 0)
+    if (dwPort == 0) {
         keyboard_merge(pState);
+        mkb_merge(dwPort, pState);
+    }
+
+    if (overlay_is_open())
+        memset(&pState->Gamepad, 0, sizeof(pState->Gamepad));
+
     return ERROR_SUCCESS;
 }
 

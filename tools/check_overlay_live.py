@@ -17,12 +17,14 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "bf2_recomp" / "build" / "Release" / "swbf2_recomp.exe"
 ASSETS = ROOT / "bf2_recomp" / "game_files"
-VK_RETURN, VK_TAB, VK_HOME, VK_UP, VK_RIGHT, VK_F1 = 0x0D, 0x09, 0x24, 0x26, 0x27, 0x70
+VK_RETURN, VK_TAB, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F1 = (
+    0x0D, 0x09, 0x24, 0x25, 0x26, 0x27, 0x28, 0x70)
 WM_CLOSE, WM_KEYDOWN, WM_KEYUP = 0x0010, 0x0100, 0x0101
 START = 0x0010
 INPUT = re.compile(r"\[INPUT\] kbd_env=1 window_has_RETURN=(\d+) "
                    r"InputGetState=0 buttons=0x([0-9A-Fa-f]+)")
 CAPTURE = re.compile(r"\[D3D11-WORLD\] screenshot: .*\b(present-\d+\.bmp) \(")
+TITLE_FPS = re.compile(r"\[(\d+\.\d+) FPS \|")
 
 
 class SmokeFailure(Exception):
@@ -45,6 +47,7 @@ class Game:
                                               wintypes.LPCWSTR, wintypes.LPCWSTR)
         self.user32.FindWindowExW.restype = wintypes.HWND
         self.user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        self.user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         self.user32.SendMessageTimeoutW.argtypes = (
             wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
             wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
@@ -111,18 +114,20 @@ class Game:
 
         return self.wait_for(description, read_match, timeout)
 
-    def frame(self, description, tab=None, invert_on=False):
+    def frame(self, description, tab=None, invert_on=False, hud=False):
         match = self.wait_for_log(CAPTURE, description)
         path = self.shots / match[1]
-        visible_tab, green_invert_value = inspect_frame(path)
+        visible_tab, green_invert_value, visible_hud = inspect_frame(path)
         require(visible_tab == tab, f"{description}: expected tab {tab}, found {visible_tab} in {path.name}")
         if invert_on:
             require(green_invert_value, f"{description}: expected Invert Vertical Aim Axis ON in {path.name}")
+        require(visible_hud == hud, f"{description}: expected HUD visibility {hud} in {path.name}")
         print(f"PASS {description} ({self.shots.name}/{path.name})", flush=True)
+        return int(path.stem.removeprefix("present-"))
 
     def start_probe(self, muted):
         # Start is a guest gameplay/pause control as well as a menu control.
-        # Probe on Telemetry while open, where Enter cannot change a setting.
+        # Probe while open, where Enter must stay out of guest inputs.
         self.log.seek(0, os.SEEK_END)
         with self.hold(VK_RETURN):
             # Skip a sample that may have been taken just before key-down.
@@ -156,8 +161,9 @@ def inspect_frame(path):
     left, top = (width - 680) // 2, (height - 440) // 2
     cyan = bytes.fromhex("38 bd f8")
     if not all(pixel(left + x, top) == cyan for x in (100, 340, 580)):
-        return None, False
-    active = [name for i, name in enumerate(("Display", "Controls", "Telemetry"))
+        hud = all(pixel(13, y) == cyan for y in (13, 22, 32))
+        return None, False, hud
+    active = [name for i, name in enumerate(("Display", "Controls", "Audio / Sys", "Network"))
               if pixel(left + 150 + 150 * i, top + 43) == cyan]
     require(len(active) == 1, f"Expected exactly one active overlay tab in {path.name}, found {active}")
 
@@ -167,7 +173,7 @@ def inspect_frame(path):
         pixel(left + x, top + y) == green
         for y in range(268, 280) for x in range(320, 368)
     )
-    return active[0], invert_on
+    return active[0], invert_on, False
 
 
 @contextmanager
@@ -179,7 +185,7 @@ def launch(run_dir, name, seconds):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("RECOMP_")}
     env.update(RECOMP_WINDOW_TITLE=title, RECOMP_SAVE_DIR=str(run_dir / "saves"),
                RECOMP_SCREENSHOT_DIR=str(shots), RECOMP_SCREENSHOT_SECONDS=seconds,
-               RECOMP_INPUT_DIAG="1")
+               RECOMP_INPUT_DIAG="1", RECOMP_AUDIO_NO_OUTPUT="1")
     log_path = run_dir / f"{name}.log"
     with log_path.open("wb") as output:
         process = subprocess.Popen([str(run_dir / BUILD.name)], cwd=run_dir, env=env,
@@ -204,38 +210,57 @@ def launch(run_dir, name, seconds):
 def smoke(run_dir):
     ini_path = run_dir / "bf2_recomp.ini"
     ini_path.write_text("[Graphics]\nwindow_scale=2\nres_scale=1\nfullscreen=0\n"
-                        "fps_limit=60\nshow_fps=0\n[Controls]\nmouse_invert_y=0\n", encoding="ascii")
+                        "fps_limit=60\nvsync=0\nshow_fps=1\n[Controls]\nmouse_invert_y=0\n"
+                        "[Audio]\nvolume=100\nmute=0\n[Network]\nnet_port_base=0\n", encoding="ascii")
     (run_dir / "saves").mkdir()
 
     # The built-in screenshot timer starts on the first D3D11 present. Wait for
     # each completed capture before sending the next action. Gaps allow time
     # to deliver input without capturing every frame or requiring a capture SDK.
-    with launch(run_dir, "first-launch", "0,5,10,15,20") as game:
-        game.frame("overlay initially closed")
+    with launch(run_dir, "first-launch", "0,5,10,15,20,25,30") as game:
+        def read_fps():
+            title = ctypes.create_unicode_buffer(256)
+            game.user32.GetWindowTextW(game.hwnd, title, len(title))
+            match = TITLE_FPS.search(title.value)
+            return float(match[1]) if match and float(match[1]) >= 20 else None
+
+        game.frame("overlay initially closed with FPS HUD", hud=True)
+        fps = game.wait_for("live FPS title", read_fps)
+        print(f"PASS live FPS title with raster timing disabled ({fps:.1f} FPS)", flush=True)
         game.tap(VK_F1)
-        game.frame("F1 opens Display", "Display")
+        start_frame = game.frame("F1 opens Display", "Display")
         game.tap(VK_F1)
-        game.frame("F1 closes overlay")
+        end_frame = game.frame("F1 closes overlay", hud=True)
+        measured_fps = (end_frame - start_frame) / 5
+        require(50 <= measured_fps <= 62, f"Expected about 60 FPS over five seconds, got {measured_fps:.1f}")
+        print(f"PASS 60 FPS cap ({measured_fps:.1f} FPS over five seconds)", flush=True)
         game.tap(VK_HOME, VK_TAB, VK_UP, VK_UP, VK_RIGHT)
         game.frame("Home opens overlay and keyboard turns Invert Y on", "Controls", invert_on=True)
+        game.tap(VK_TAB, VK_LEFT, VK_DOWN, VK_RIGHT)
+        game.frame("Audio / Sys controls", "Audio / Sys")
+        game.tap(VK_TAB, VK_RIGHT)
+        game.frame("Network controls", "Network")
         game.tap(VK_HOME)
-        game.frame("Home closes overlay")
+        game.frame("Home closes overlay", hud=True)
 
         saved = configparser.ConfigParser()
         saved.read(ini_path, encoding="ascii")
         require(saved.get("Controls", "mouse_invert_y", fallback=None) == "1",
                 "Closing the overlay did not persist mouse_invert_y=1")
-        print("PASS closing the overlay saved mouse_invert_y=1", flush=True)
+        require(saved.getint("Audio", "volume") == 95 and saved.getint("Audio", "mute") == 1,
+                "The volume or mute change did not persist")
+        require(saved.getint("Network", "net_port_base") == 1000, "The port offset did not persist")
+        print("PASS control, volume, mute and port offset settings persisted", flush=True)
 
         game.wait_for_log(INPUT, "guest controller polling (title or menus)", timeout=90)
         game.start_probe(muted=False)
-        game.tap(VK_F1, VK_TAB)  # Controls stays selected across close/open.
+        game.tap(VK_F1)
         game.start_probe(muted=True)
         game.tap(VK_F1)
         game.start_probe(muted=False)
 
     with launch(run_dir, "relaunch", "0,5") as game:
-        game.frame("relaunch initially closed")
+        game.frame("relaunch initially closed with FPS HUD", hud=True)
         game.tap(VK_HOME, VK_TAB)
         game.frame("relaunch loads Invert Y as ON", "Controls", invert_on=True)
 

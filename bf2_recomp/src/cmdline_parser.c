@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "cmdline_parser.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,10 +77,34 @@ static void parse_args(RecompArgs *args)
                     const char *port_str = colon + 1;
                     RECOMP_SETENV("RECOMP_CONNECT_IP", next_val);
                     RECOMP_SETENV("RECOMP_CONNECT_PORT", port_str);
+                    RECOMP_SETENV("RECOMP_CONNECT_PORT_EXPLICIT", "1");
                 } else {
                     RECOMP_SETENV("RECOMP_CONNECT_IP", next_val);
                     RECOMP_SETENV("RECOMP_CONNECT_PORT", "3074");
+                    RECOMP_SETENV("RECOMP_CONNECT_PORT_EXPLICIT", "0");
                 }
+            }
+        }
+        else if (_stricmp(token, "-name") == 0 || _stricmp(token, "--name") == 0 ||
+                 _stricmp(token, "/name") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_PLAYER_NAME", next_val);
+            }
+        }
+        else if (_stricmp(token, "-session") == 0 || _stricmp(token, "--session") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_SESSION_NAME", next_val);
+            }
+        }
+        else if (_stricmp(token, "-net_port") == 0 || _stricmp(token, "--net_port") == 0 ||
+                 _stricmp(token, "-port_base") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_NET_PORT_BASE", next_val);
+            }
+        }
+        else if (_stricmp(token, "-bind_ip") == 0 || _stricmp(token, "--bind_ip") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_BIND_IP", next_val);
             }
         }
         /* Check for -fullscreen / -windowed */

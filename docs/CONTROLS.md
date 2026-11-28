@@ -35,14 +35,15 @@ An XInput controller uses the game's original controls. When using native PC Mou
 
 ## In-game settings overlay
 
-Press **`F1`** or **`Home`** at any point during gameplay or in menus to open the holographic Star Wars settings overlay:
-- **Display & Graphics**: Live adjustment of Internal 3D Resolution Scale (1x, 2x HD, 3x QHD, 4x 4K), Aspect Ratio Viewport (16:9, 4:3, 21:9 Ultrawide, 32:9), VSync, FPS Limit (Uncapped, 60, 120, 144, 240), and AMD FidelityFX CAS Sharpness.
+Press **F1** or **Home** in the Windows D3D11 or native Linux OpenGL build to open the settings overlay.
+- **Display & Graphics** changes the aspect ratio, VSync, FPS cap, FidelityFX CAS, and FPS HUD. Restart after changing the internal resolution.
 - **Controls & Aim**: Interactive tuning of Mouse Sensitivity, Horizontal/Vertical sensitivity multipliers, Stick Deadzone compensation curve, EMA smoothing, and Invert Y.
-- **Telemetry**: Real-time pipeline status and system information.
-- **Navigation**: Supports mouse clicking/dragging, keyboard (`Up`/`Down`/`Left`/`Right`/`Enter`/`Tab`/`Esc`), and gamepad D-pad. While open, background weapon firing and camera movement are muted. Clicking **`[ APPLY & SAVE TO INI ]`** (or closing the menu) atomically persists changes to `bf2_recomp.ini`.
+- **Audio / System Telemetry**: Real-time software master volume (0-100%) and mute toggle alongside live FPS, frame time, draw calls, and pipeline telemetry.
+- **Network** shows the local and virtual addresses, UDP ports, active sockets, and packet counts. Restart after changing the port offset for another local instance.
+- **Navigation**: Supports mouse clicking/dragging, keyboard (`Up`/`Down`/`Left`/`Right`/`Enter`/`Tab`/`Esc`), and gamepad D-pad. While open, background weapon firing and camera movement are muted. Clicking **`[ APPLY & SAVE TO INI ]`** (or closing the menu) atomically persists changes to `bf2_recomp.ini`, and **`[ RESET DEFAULTS ]`** restores stock defaults.
 
 ## Native Linux preview
 
-SDL2 handles compatible controllers. With the default keyboard bindings,
-use Enter for Start, Z to select, X to go back, and the arrow keys for the
-D-pad. In combat, use WASD to move, IJKL to aim, and 3 to fire.
+SDL2 handles compatible controllers. Use Enter for Start, Z to select, X to go
+back, and the arrow keys for the D-pad. The OpenGL build supports the mouse
+and keyboard bindings above. F9 toggles mouse capture.

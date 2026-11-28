@@ -1,9 +1,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
-#include "gpu_world.h"
 #include "overlay_menu.h"
+#else
+#include <SDL.h>
+#include <epoxy/gl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "overlay_menu.h"
+#endif
+#include "gpu_world.h"
+#include "nv2a_vsh_interp.h"
 #include "nv2a_world_backend.h"
 
 enum { PIXELS = NV2A_WORLD_WIDTH * NV2A_WORLD_HEIGHT, SIDE = 32 };
@@ -11,10 +20,8 @@ static uint32_t color[PIXELS];
 static float depth[PIXELS];
 static const Nv2aWorldBackend *backend;
 void nv2a_set_world_backend(const Nv2aWorldBackend *value) { backend = value; }
+#ifdef _WIN32
 HWND xbox_FramebufferWindowGetHwnd(void) { return NULL; }
-void xbox_FramebufferWindowDirectActive(int active) { (void)active; }
-int xbox_FramebufferWindowConsumeScreenshot(void) { return 0; }
-void xbox_FramebufferWindowSetTitleText(const char *title) { (void)title; }
 bool overlay_init(ID3D11Device *device, ID3D11DeviceContext *context)
 {
     (void)device;
@@ -22,16 +29,37 @@ bool overlay_init(ID3D11Device *device, ID3D11DeviceContext *context)
     return false;
 }
 bool overlay_is_open(void) { return false; }
+bool overlay_hud_visible(void) { return false; }
 void overlay_render(ID3D11RenderTargetView *target, uint32_t width, uint32_t height)
 {
     (void)target;
     (void)width;
     (void)height;
 }
+#else
+static SDL_Window *window;
+static SDL_GLContext context;
+bool overlay_init_gl(void) { return true; }
+void overlay_render_gl(uint32_t width, uint32_t height) { (void)width; (void)height; }
+int xbox_FramebufferWindowGetGL(void **win, void **ctx)
+{
+    *win = window;
+    *ctx = context;
+    return window && context;
+}
+void xbox_FramebufferWindowGetDrawableSize(uint32_t *width, uint32_t *height)
+{
+    *width = NV2A_WORLD_WIDTH;
+    *height = NV2A_WORLD_HEIGHT;
+}
+#endif
+void xbox_FramebufferWindowDirectActive(int active) { (void)active; }
+int xbox_FramebufferWindowConsumeScreenshot(void) { return 0; }
+void xbox_FramebufferWindowSetTitleText(const char *title) { (void)title; }
 /* The cubemap fixture decodes linear faces from a host buffer standing in for
  * guest memory; desc.offset is relative to decode_base. */
 static const uint8_t *decode_base;
-void *xbox_GetMemoryOffset(void) { return (void *)decode_base; }
+ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)decode_base; }
 int nv2a_backend_decode_texture(const Nv2aTexture *d, uint32_t *out)
 {
     if (d->color == 0x12 && decode_base) {
@@ -82,7 +110,43 @@ static int expect_report(const uint32_t slot[4], uint32_t stamp, uint32_t pixels
     return ok;
 }
 
-int main(void)
+static int check_vertex_program(void)
+{
+    /* MOV oPos, v0; MOV oD0, c[7].zyxw. Use the same exporter as the runtime. */
+    static const uint32_t position[] = {0, (1u << 21) | 0x1b, 2u << 26, (15u << 12) | (1u << 11)};
+    static const uint32_t diffuse[] = {0, (1u << 21) | (7u << 13) | 0x93, 3u << 26,
+                                       (15u << 12) | (1u << 11) | (3u << 3) | 1u};
+    static const float red[] = {1, 0, 0, 1};
+    static const uint32_t indices[] = {0, 1, 2};
+    static const float positions[][4] = {{80, 80, 500, 1}, {112, 80, 500, 1}, {80, 112, 500, 1}};
+    uint32_t words[sizeof positions / sizeof(uint32_t)];
+    uint32_t instructions[2 * NV2A_VSH_GPU_INST_STRIDE];
+    Nv2aCombiner raw = {.final0 = 4, .final1 = 0x1400};
+    Nv2aCombinerProgram program;
+    Nv2aRenderState state = {.color_mask = 0x01010101};
+    Nv2aWorldDrawProgram draw = {
+        .instructions = instructions, .constants = nv2a_vsh_constants_ptr(),
+        .constant_count = NV2A_VSH_CONSTANTS,
+        .vertex_words = words, .vertex_bytes = sizeof words,
+        .attributes = {{0, 16, 2, 4}}, .indices = indices, .index_count = 3,
+        .stream_mask = 1, .aa_scale = {1, 1},
+        .program = &program, .state = &state, .color = color
+    };
+    nv2a_vsh_set_instruction(0, position);
+    nv2a_vsh_set_instruction(1, diffuse);
+    nv2a_vsh_set_constant(7, red);
+    memcpy(words, positions, sizeof positions);
+    nv2a_rc_prepare(&program, &raw);
+    draw.instruction_count = nv2a_vsh_export_gpu(instructions, 2, NULL, 0);
+    if (draw.instruction_count != 2 || !backend->draw_program(&draw))
+        return 0;
+    backend->sync(NULL, 0, NULL, 0);
+    uint32_t pixel = color[84 * NV2A_WORLD_WIDTH + 84];
+    printf("indexed vertex program: %08X, expected FF0000FF\n", pixel);
+    return pixel == 0xFF0000FF;
+}
+
+static int run_fixture(void)
 {
     const unsigned sample = NV2A_WORLD_WIDTH + 1;
     const unsigned feedback_sample = 42 * NV2A_WORLD_WIDTH + 42;
@@ -262,6 +326,7 @@ int main(void)
     ok &= color[5 * NV2A_WORLD_WIDTH + 5] == 0xFFABCDEF;
     raw.stage_program = 1;
     nv2a_rc_prepare(&program, &raw);
+#ifdef _WIN32
     SYSTEM_INFO system;
     GetSystemInfo(&system);
     uint8_t *guarded = VirtualAlloc(NULL, system.dwPageSize * 2,
@@ -270,7 +335,15 @@ int main(void)
     if (!guarded || !VirtualProtect(guarded + system.dwPageSize,
                                     system.dwPageSize, PAGE_NOACCESS, &old_protect))
         return 33;
-    uint32_t *tiny = (uint32_t *)(guarded + system.dwPageSize - 8);
+    size_t page_size = system.dwPageSize;
+#else
+    size_t page_size = (size_t)sysconf(_SC_PAGESIZE);
+    uint8_t *guarded = mmap(NULL, page_size * 2, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (guarded == MAP_FAILED || mprotect(guarded + page_size, page_size, PROT_NONE) != 0)
+        return 33;
+#endif
+    uint32_t *tiny = (uint32_t *)(guarded + page_size - 8);
     tiny[0] = tiny[1] = 0xFF123456;
     draw.texture[0].desc = (Nv2aTexture){5678, 2, 1, 8, 0x12, 3, 3, 1, 0};
     draw.texture[0].bytes = (const uint8_t *)tiny;
@@ -279,7 +352,28 @@ int main(void)
     backend->sync(NULL, 0, NULL, 0);
     printf("guarded eight-byte texture: %08X, expected FF123456\n", color[sample]);
     ok &= color[sample] == 0xFF123456;
+#ifdef _WIN32
     VirtualFree(guarded, 0, MEM_RELEASE);
+#else
+    munmap(guarded, page_size * 2);
+#endif
+
+    /* Stage 1's first upload must leave the already-bound stage 0 intact. */
+    static const uint32_t red_tex[4] = {0xFFFF0000, 0xFFFF0000, 0xFFFF0000, 0xFFFF0000};
+    static const uint32_t blue_tex[4] = {0xFF0000FF, 0xFF0000FF, 0xFF0000FF, 0xFF0000FF};
+    raw.stage_program = 1 | 1 << 5;
+    nv2a_rc_prepare(&program, &raw);
+    draw.texture[0].desc = (Nv2aTexture){6001, 2, 2, 8, 0x12, 3, 3, 1, 0};
+    draw.texture[0].bytes = (const uint8_t *)red_tex;
+    draw.texture[0].byte_count = sizeof red_tex;
+    draw.texture[1].desc = (Nv2aTexture){6002, 2, 2, 8, 0x12, 3, 3, 1, 0};
+    draw.texture[1].bytes = (const uint8_t *)blue_tex;
+    draw.texture[1].byte_count = sizeof blue_tex;
+    quad(0, 0, 0, 0xFFFFFFFF);
+    if (!backend->draw(&draw)) return 36;
+    backend->sync(NULL, 0, NULL, 0);
+    printf("stage 0 with stage 1 upload: %08X, expected FFFF0000\n", color[sample]);
+    ok &= color[sample] == 0xFFFF0000;
 
     /* CUBEMAP (stage program mode 3): the world shader selects the face with
      * the CPU evaluator's exact math. Six solid faces verify the face order
@@ -423,6 +517,34 @@ int main(void)
         ok &= expect_report(reports[0], 20, 0);
         ok &= expect_report(reports[1], 21, 1024);
     }
+    ok &= check_vertex_program();
     return !ok;
 }
 
+int main(void)
+{
+#ifdef _WIN32
+    return run_fixture();
+#else
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+        return 19;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    window = SDL_CreateWindow("GPU component", 0, 0, NV2A_WORLD_WIDTH, NV2A_WORLD_HEIGHT,
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    context = window ? SDL_GL_CreateContext(window) : NULL;
+    int result = 19;
+    if (context) {
+        result = run_fixture();
+        glFinish();
+        SDL_GL_DeleteContext(context);
+    } else {
+        fprintf(stderr, "OpenGL fixture initialization failed: %s\n", SDL_GetError());
+    }
+    if (window)
+        SDL_DestroyWindow(window);
+    SDL_Quit();
+    return result;
+#endif
+}

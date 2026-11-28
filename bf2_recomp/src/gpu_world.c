@@ -195,6 +195,7 @@ static struct {
     int uav_bound;
     uint64_t draws, syncs, uploads, reports, clears;
     int64_t frequency, sync_ticks, report_ticks, depth_ticks, texture_ticks, submit_ticks;
+    int raster_timing;
     CombinerConstants last_combiner;
     DrawInfo last_draw;
     int have_constants;
@@ -207,7 +208,8 @@ static struct {
     int swapchain_flip;
     int swapchain_tearing;
     ID3D11VertexShader *present_vs;
-    ID3D11PixelShader *present_ps;
+    ID3D11PixelShader *present_ps_cas;
+    ID3D11PixelShader *present_ps_linear;
     ID3D11SamplerState *present_samp;
     HWND swapchain_hwnd;
     uint32_t swapchain_w, swapchain_h;
@@ -246,6 +248,21 @@ static uint32_t world_res_scale(void)
     return (uint32_t)s_scale;
 }
 
+static double s_live_fps = 0.0;
+static double s_live_frame_ms = 0.0;
+static uint32_t s_last_draws_in_frame = 0;
+
+void gpu_world_get_telemetry(double *out_fps, double *out_frame_ms,
+                             uint32_t *out_res_scale, uint32_t *out_draws_in_frame,
+                             uint64_t *out_total_draws)
+{
+    if (out_fps) *out_fps = s_live_fps;
+    if (out_frame_ms) *out_frame_ms = s_live_frame_ms;
+    if (out_res_scale) *out_res_scale = world_res_scale();
+    if (out_draws_in_frame) *out_draws_in_frame = s_last_draws_in_frame;
+    if (out_total_draws) *out_total_draws = world.draws;
+}
+
 static uint32_t surface_scale(uint32_t width, uint32_t height)
 {
     return (width == WIDTH && height == HEIGHT) ? world_res_scale() : 1u;
@@ -273,6 +290,11 @@ static int64_t world_ticks(void)
 static double world_ms(int64_t ticks)
 {
     return (double)ticks * 1000.0 / (double)world.frequency;
+}
+
+static int64_t raster_ticks(void)
+{
+    return world.raster_timing ? world_ticks() : 0;
 }
 
 static int check_gpu(HRESULT hr, const char *operation)
@@ -382,6 +404,7 @@ static int init_world(void)
     D3D11_BUFFER_DESC buffer = {0};
     D3D11_RASTERIZER_DESC rasterizer = {0};
     UINT stride = sizeof(Nv2aWorldVertex), offset = 0;
+    LARGE_INTEGER frequency;
     HRESULT hr;
 
     if (!check_gpu(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
@@ -389,11 +412,9 @@ static int init_world(void)
             NULL, 0, D3D11_SDK_VERSION,
             &world.device, NULL, &world.context), "device"))
         return 0;
-    if (getenv("RECOMP_RASTER_TIMING")) {
-        LARGE_INTEGER frequency;
-        if (QueryPerformanceFrequency(&frequency))
-            world.frequency = frequency.QuadPart;
-    }
+    if (QueryPerformanceFrequency(&frequency))
+        world.frequency = frequency.QuadPart;
+    world.raster_timing = world.frequency && getenv("RECOMP_RASTER_TIMING") != NULL;
     hr = ID3D11Device_CreateVertexShader(world.device, bf2_vertex_main,
                                         sizeof bf2_vertex_main, NULL, &world.vs);
     if (SUCCEEDED(hr))
@@ -697,7 +718,7 @@ static int same_samplers(const ID3D11SamplerState *const *a, ID3D11SamplerState 
 static void sync_world(const Nv2aWorldRegion *regions, unsigned count, const float *depth, int all_depth)
 {
     int readback = 0;
-    int64_t start = world_ticks();
+    int64_t start = raster_ticks();
     /* A readback can end the frame under us, and nothing after it may still be
      * holding the mapped vertex range. */
     unmap_vertices();
@@ -1030,7 +1051,7 @@ static DepthSurface *bind_depth(float *host, uint8_t *stencil, uint32_t stride, 
     }
     if (!s)
         return NULL;
-    int64_t start = world_ticks();
+    int64_t start = raster_ticks();
     uint32_t scale = surface_scale(width, height);
     uint32_t tex_w = width * scale;
     uint32_t tex_h = height * scale;
@@ -1622,7 +1643,7 @@ static HRESULT read_query_pixels(ID3D11Query *query, UINT64 *out)
 }
 
 /* Opt-in GPU timestamp instrumentation (RECOMP_GPU_TIMING=1, needs the
- * RECOMP_RASTER_TIMING clock). Measures what the GPU actually spends on
+ * per-draw raster timing). Measures what the GPU actually spends on
  * each flip's world draws and present blit, independent of the occlusion
  * wait, so a CPU-side stall can be told apart from genuine GPU execution.
  * Four slots ring so results are read two flips late, certainly complete.
@@ -1816,7 +1837,7 @@ static void flush_visibility_reports(int src)
         if (!world.event_count && !s_pending.event_count)
             return;
 
-        int64_t start = world_ticks();
+        int64_t start = raster_ticks();
         const ULONGLONG deadline = GetTickCount64() + 2000;
         s_flush_src.other++;
         if ((world.query_count || cur_has_uav) && !world.failed) {
@@ -1912,7 +1933,7 @@ static void flush_visibility_reports(int src)
     resolve_visibility_uav_sync();
     if (!world.event_count && !s_pending.event_count)
         return;
-    int64_t start = world_ticks();
+    int64_t start = raster_ticks();
     const ULONGLONG deadline = GetTickCount64() + 2000;
     if (world.query_count && !world.failed) {
         if (src == NV2A_FLUSH_SRC_SEGMENT) s_flush_src.seg++;
@@ -1951,8 +1972,8 @@ static void flush_visibility_reports(int src)
                 _mm_pause();
             }
         }
-        int64_t after_spin = world_ticks();
-        if (world.frequency)
+        int64_t after_spin = raster_ticks();
+        if (after_spin)
             s_spin_us_total += (after_spin - spin_start) * 1000000 / world.frequency;
         if (hr == S_OK) {
             s_spin_hits++;
@@ -1963,8 +1984,8 @@ static void flush_visibility_reports(int src)
                 SwitchToThread();
                 hr = read_query_pixels(last_query, &dummy);
             }
-            int64_t after_yield = world_ticks();
-            if (world.frequency)
+            int64_t after_yield = raster_ticks();
+            if (after_yield)
                 s_yield_us_total += (after_yield - after_spin) * 1000000 / world.frequency;
         }
         if (hr == S_FALSE)
@@ -2308,7 +2329,7 @@ static int draw_world(const Nv2aWorldDraw *draw)
             query = world.queries[world.query_count];
         }
     }
-    start = world_ticks();
+    start = raster_ticks();
     for (int i = 0; shade && i < 4; i++) {
         const Nv2aWorldTexture *texture = &draw->texture[i];
         ID3D11ShaderResourceView **slot;
@@ -2336,7 +2357,7 @@ static int draw_world(const Nv2aWorldDraw *draw)
         factors[0] = factors[1] = factors[2] = factors[3];
     if (start)
         world.texture_ticks += world_ticks() - start;
-    start = world_ticks();
+    start = raster_ticks();
 
     if (!world.vertex_mapped
         || world.vwrite + draw->vertex_count > (UINT)MAX_VERTICES) {
@@ -2462,7 +2483,7 @@ static int draw_world(const Nv2aWorldDraw *draw)
                  (unsigned long long)world.clears, (unsigned long long)world.visibility_draws,
                  (unsigned long long)world.span_starts,
                  (unsigned long long)world.span_continued);
-    if (world.frequency && world.draws % 3600 == 0) {
+    if (world.raster_timing && world.draws % 3600 == 0) {
         static uint64_t last_reports, last_seg, last_sem, last_cap;
         uint64_t cur_reports = world.reports - last_reports; last_reports = world.reports;
         uint64_t cur_seg = s_flush_src.seg - last_seg; last_seg = s_flush_src.seg;
@@ -2754,7 +2775,7 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
             query = world.queries[world.query_count];
         }
     }
-    start = world_ticks();
+    start = raster_ticks();
     for (int i = 0; shade && i < 4; i++) {
         const Nv2aWorldTexture *texture = &draw->texture[i];
         ID3D11ShaderResourceView **slot;
@@ -2782,7 +2803,7 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
         factors[0] = factors[1] = factors[2] = factors[3];
     if (start)
         world.texture_ticks += world_ticks() - start;
-    start = world_ticks();
+    start = raster_ticks();
 
     bind_targets(color, depth ? depth->view : NULL);
     if (shade) {
@@ -3029,7 +3050,7 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
     if (start)
         world.submit_ticks += world_ticks() - start;
     world.draws++;
-    if (world.frequency && world.draws % 3600 == 0) {
+    if (world.raster_timing && world.draws % 3600 == 0) {
         static uint64_t last_reports, last_seg, last_sem, last_cap;
         uint64_t cur_reports = world.reports - last_reports; last_reports = world.reports;
         uint64_t cur_seg = s_flush_src.seg - last_seg; last_seg = s_flush_src.seg;
@@ -3396,14 +3417,12 @@ static int init_swapchain(HWND hwnd)
     overlay_init(world.device, world.context);
 
     if (!world.present_vs) {
-        const char *cas_env = getenv("RECOMP_CAS");
-        int use_cas = (cas_env && *cas_env) ? (cas_env[0] != '0') : 1;
-        const BYTE *pixel_code = use_cas ? bf2_cas_ps : bf2_present_ps;
-        size_t pixel_size = use_cas ? sizeof bf2_cas_ps : sizeof bf2_present_ps;
         ID3D11Device_CreateVertexShader(world.device, bf2_fullscreen_vs,
                                         sizeof bf2_fullscreen_vs, NULL, &world.present_vs);
-        ID3D11Device_CreatePixelShader(world.device, pixel_code, pixel_size,
-                                       NULL, &world.present_ps);
+        ID3D11Device_CreatePixelShader(world.device, bf2_cas_ps, sizeof bf2_cas_ps,
+                                       NULL, &world.present_ps_cas);
+        ID3D11Device_CreatePixelShader(world.device, bf2_present_ps, sizeof bf2_present_ps,
+                                       NULL, &world.present_ps_linear);
 
         D3D11_SAMPLER_DESC smp = {0};
         const char *f = getenv("RECOMP_PRESENT_FILTER");
@@ -3413,7 +3432,8 @@ static int init_swapchain(HWND hwnd)
         smp.MaxLOD = D3D11_FLOAT32_MAX;
         ID3D11Device_CreateSamplerState(world.device, &smp, &world.present_samp);
     }
-    return world.swapchain_rtv != NULL && world.present_vs && world.present_ps && world.present_samp;
+    return world.swapchain_rtv != NULL && world.present_vs &&
+           world.present_ps_cas && world.present_ps_linear && world.present_samp;
 }
 
 static int present_world(const void *target, uint32_t pitch)
@@ -3505,7 +3525,12 @@ static int present_world(const void *target, uint32_t pitch)
     ID3D11DeviceContext_IASetInputLayout(world.context, NULL);
     ID3D11DeviceContext_IASetVertexBuffers(world.context, 0, 0, NULL, NULL, NULL);
     ID3D11DeviceContext_VSSetShader(world.context, world.present_vs, NULL, 0);
-    ID3D11DeviceContext_PSSetShader(world.context, world.present_ps, NULL, 0);
+    {
+        const char *cas_env = getenv("RECOMP_CAS");
+        int use_cas = (cas_env && *cas_env) ? (cas_env[0] != '0') : 1;
+        ID3D11PixelShader *ps = use_cas ? world.present_ps_cas : world.present_ps_linear;
+        ID3D11DeviceContext_PSSetShader(world.context, ps, NULL, 0);
+    }
     ID3D11DeviceContext_PSSetShaderResources(world.context, 0, 1, &surface->view);
     ID3D11DeviceContext_PSSetSamplers(world.context, 0, 1, &world.present_samp);
 
@@ -3516,7 +3541,7 @@ static int present_world(const void *target, uint32_t pitch)
     ID3D11DeviceContext_Draw(world.context, 3, 0);
     gt_blit(1);
 
-    if (overlay_is_open()) {
+    if (overlay_is_open() || overlay_hud_visible()) {
         overlay_render(world.swapchain_rtv, world.swapchain_w, world.swapchain_h);
     }
 
@@ -3547,57 +3572,68 @@ static int present_world(const void *target, uint32_t pitch)
         }
     }
 
-    static int s_show_fps = -1;
-    if (s_show_fps < 0) {
-        const char *e = getenv("RECOMP_SHOW_FPS");
-        s_show_fps = (e && *e && *e != '0') ? 1 : 0;
-    }
-    if (s_show_fps) {
+    {
         static int64_t s_fps_t0 = 0;
         static uint32_t s_fps_frames = 0;
+        static int s_was_showing_fps = 0;
+        const char *fps_env = getenv("RECOMP_SHOW_FPS");
+        int show_fps = (fps_env && *fps_env && fps_env[0] != '0') ? 1 : 0;
+
         if (!s_fps_t0) s_fps_t0 = world_ticks();
         s_fps_frames++;
         int64_t now = world_ticks();
-        double elapsed_sec = (double)(now - s_fps_t0) / (double)world.frequency;
+        double elapsed_sec = world.frequency ? ((double)(now - s_fps_t0) / (double)world.frequency) : 0.0;
         if (elapsed_sec >= 0.5) {
-            double fps = (double)s_fps_frames / elapsed_sec;
-            char title[256];
-            uint32_t rs = world_res_scale();
-            _snprintf_s(title, sizeof title, _TRUNCATE,
-                        "Star Wars: Battlefront II - Native PC Recomp [%.1f FPS | %ux HD]",
-                        fps, rs);
-            extern void xbox_FramebufferWindowSetTitleText(const char *title);
-            xbox_FramebufferWindowSetTitleText(title);
+            s_live_fps = (double)s_fps_frames / elapsed_sec;
+            s_live_frame_ms = (s_live_fps > 0.001) ? (1000.0 / s_live_fps) : 0.0;
             s_fps_t0 = now;
             s_fps_frames = 0;
+            if (show_fps) {
+                char title[256];
+                uint32_t rs = world_res_scale();
+                _snprintf_s(title, sizeof title, _TRUNCATE,
+                            "Star Wars: Battlefront II - Native PC Recomp [%.1f FPS | %ux HD]",
+                            s_live_fps, rs);
+                extern void xbox_FramebufferWindowSetTitleText(const char *title);
+                xbox_FramebufferWindowSetTitleText(title);
+                s_was_showing_fps = 1;
+            }
+        }
+        if (!show_fps && s_was_showing_fps) {
+            const char *base_title = getenv("RECOMP_WINDOW_TITLE");
+            extern void xbox_FramebufferWindowSetTitleText(const char *title);
+            xbox_FramebufferWindowSetTitleText((base_title && *base_title)
+                ? base_title : "Star Wars: Battlefront II - Native PC Recomp");
+            s_was_showing_fps = 0;
         }
     }
 
-    static int s_fps_limit = -2;
-    if (s_fps_limit == -2) {
-        const char *e = getenv("RECOMP_FPS_LIMIT");
-        s_fps_limit = (e && *e) ? atoi(e) : 0;
-    }
-    if (s_fps_limit > 0 && world.frequency) {
+    {
+        const char *lim_env = getenv("RECOMP_FPS_LIMIT");
+        int fps_limit = (lim_env && *lim_env) ? atoi(lim_env) : 0;
         static int64_t s_last_frame_tick = 0;
-        int64_t target_interval = world.frequency / s_fps_limit;
-        if (s_last_frame_tick > 0) {
-            int64_t target_tick = s_last_frame_tick + target_interval;
-            int64_t cur_tick = world_ticks();
-            while (cur_tick < target_tick) {
-                int64_t remaining_ticks = target_tick - cur_tick;
-                int64_t remaining_ms = (remaining_ticks * 1000) / world.frequency;
-                if (remaining_ms > 2) {
-                    Sleep((DWORD)(remaining_ms - 2));
-                } else if (remaining_ms > 0) {
-                    SwitchToThread();
-                } else {
-                    YieldProcessor();
+        if (fps_limit > 0 && world.frequency) {
+            int64_t target_interval = world.frequency / fps_limit;
+            if (s_last_frame_tick > 0) {
+                int64_t target_tick = s_last_frame_tick + target_interval;
+                int64_t cur_tick = world_ticks();
+                while (cur_tick < target_tick) {
+                    int64_t remaining_ticks = target_tick - cur_tick;
+                    int64_t remaining_ms = (remaining_ticks * 1000) / world.frequency;
+                    if (remaining_ms > 2) {
+                        Sleep((DWORD)(remaining_ms - 2));
+                    } else if (remaining_ms > 0) {
+                        SwitchToThread();
+                    } else {
+                        YieldProcessor();
+                    }
+                    cur_tick = world_ticks();
                 }
-                cur_tick = world_ticks();
             }
+            s_last_frame_tick = world_ticks();
+        } else {
+            s_last_frame_tick = 0;
         }
-        s_last_frame_tick = world_ticks();
     }
     int64_t p3 = gt ? world_ticks() : 0;
     if (gt) {
@@ -3624,6 +3660,7 @@ static int present_world(const void *target, uint32_t pitch)
         fprintf(stderr, "[TRACE-FRAME] End of traced frame: total draws_in_frame=%u\n", world.draws_in_frame);
         world.trace_draws = 0;
     }
+    s_last_draws_in_frame = world.draws_in_frame;
     world.draws_in_frame = 0;
     for (int i = 0; i < COLOR_SLOTS; i++)
         world.color[i].rgb_draws = 0;

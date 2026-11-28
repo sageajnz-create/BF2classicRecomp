@@ -65,6 +65,7 @@ extern "C" {
 #define XBOX_VK_DECIMAL   0x6E
 #define XBOX_VK_DIVIDE    0x6F
 #define XBOX_VK_F1        0x70      /* through XBOX_VK_F12, 0x7B */
+#define XBOX_VK_F9        0x78
 #define XBOX_VK_F12       0x7B
 #define XBOX_VK_LSHIFT    0xA0
 #define XBOX_VK_RSHIFT    0xA1

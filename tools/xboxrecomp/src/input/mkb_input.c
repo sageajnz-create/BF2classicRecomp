@@ -21,6 +21,7 @@
 
 /* Raw input needs a modern _WIN32_WINNT; the toolkit's platform header
  * includes windows.h first, so these have to land before anything else. */
+#ifdef _WIN32
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
@@ -30,16 +31,23 @@
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#include <windows.h>
+#endif
 
 #include "mkb_input.h"
+#include "keyboard.h"
 
-#include <windows.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifndef _WIN32
+#include <limits.h>
+#include <strings.h>
+#endif
 
-extern int overlay_is_open(void);
+extern bool overlay_is_open(void);
 
 /* ---- configuration ----------------------------------------------------- */
 
@@ -113,9 +121,12 @@ static void mkb_load_config(void)
         "RECOMP_MKB_SWAP_STICKS", "swap_sticks",
         NULL
     };
+#ifdef _WIN32
     char path[MAX_PATH];
+#else
+    char path[4096];
+#endif
     const char *ini;
-    DWORD n;
     FILE *f;
     int i;
 
@@ -129,10 +140,14 @@ static void mkb_load_config(void)
     if (ini && *ini) {
         snprintf(path, sizeof path, "%s", ini);
     } else {
-        n = GetModuleFileNameA(NULL, path, sizeof path - 12);
+#ifdef _WIN32
+        DWORD n = GetModuleFileNameA(NULL, path, sizeof path - 12);
         if (!n || n >= sizeof path - 12)
             return;
         snprintf(path + n, 12, "\\..\\mkb.ini");   /* beside the .exe */
+#else
+        snprintf(path, sizeof path, "mkb.ini");
+#endif
     }
     f = fopen(path, "r");
     if (!f)
@@ -161,14 +176,95 @@ static void mkb_load_config(void)
 /* Accumulators, written by the input thread and drained by the poll.
  * InterlockedExchange is the whole protocol: the input thread adds
  * with InterlockedAdd, the poll takes everything with Exchange(0). */
-static volatile LONG s_dx, s_dy;
-static volatile LONG s_wheel;        /* wheel steps since last poll   */
-static volatile LONG s_mouse_btn;    /* 1 L, 2 R, 4 M, 8 X1, 16 X2    */
+#ifdef _WIN32
+#  define MKB_ATOMIC_ADD(p, v)      InterlockedAdd((p), (v))
+#  define MKB_ATOMIC_OR(p, v)       InterlockedOr((p), (v))
+#  define MKB_ATOMIC_AND(p, v)      InterlockedAnd((p), (v))
+#  define MKB_ATOMIC_XCHG(p, v)     InterlockedExchange((p), (v))
+#  define MKB_ATOMIC_LOAD(p)        InterlockedCompareExchange((p), 0, 0)
+#  define MKB_ATOMIC_CAS(p, ex, nv) (InterlockedCompareExchange((p), (nv), (ex)) == (ex))
+typedef volatile LONG mkb_atomic_t;
+#else
+#  define MKB_ATOMIC_ADD(p, v)      __atomic_add_fetch((p), (v), __ATOMIC_SEQ_CST)
+#  define MKB_ATOMIC_OR(p, v)       __atomic_or_fetch((p), (v), __ATOMIC_SEQ_CST)
+#  define MKB_ATOMIC_AND(p, v)      __atomic_and_fetch((p), (v), __ATOMIC_SEQ_CST)
+#  define MKB_ATOMIC_XCHG(p, v)     __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+#  define MKB_ATOMIC_LOAD(p)        __atomic_load_n((p), __ATOMIC_SEQ_CST)
+#  define MKB_ATOMIC_CAS(p, ex, nv) __sync_bool_compare_and_swap((p), (ex), (nv))
+typedef volatile long mkb_atomic_t;
+#endif
+
+static mkb_atomic_t s_dx, s_dy;
+static mkb_atomic_t s_wheel;        /* wheel steps since last poll   */
+static mkb_atomic_t s_mouse_btn;    /* 1 L, 2 R, 4 M, 8 X1, 16 X2    */
 static volatile unsigned char s_vk_down[256];
 
-static volatile LONG s_active = 1;   /* F9 toggles this               */
-static volatile LONG s_thread_up;
+static mkb_atomic_t s_active = 1;   /* F9 toggles this               */
+static mkb_atomic_t s_thread_up;
+static mkb_atomic_t s_has_focus = 1;
 
+void mkb_feed_mouse_delta(int dx, int dy)
+{
+    if (dx) MKB_ATOMIC_ADD(&s_dx, dx);
+    if (dy) MKB_ATOMIC_ADD(&s_dy, dy);
+}
+
+void mkb_feed_mouse_button(int btn_mask, int down)
+{
+    if (!btn_mask)
+        return;
+    if (down) MKB_ATOMIC_OR(&s_mouse_btn, btn_mask);
+    else      MKB_ATOMIC_AND(&s_mouse_btn, ~btn_mask);
+}
+
+void mkb_feed_wheel(int delta)
+{
+    if (delta) MKB_ATOMIC_ADD(&s_wheel, delta);
+}
+
+void mkb_toggle_active(void)
+{
+    long now = !MKB_ATOMIC_LOAD(&s_active);
+    MKB_ATOMIC_XCHG(&s_active, now);
+    fprintf(stderr, "  [MKB] %s\n", now ? "captured" : "released (F9)");
+    fflush(stderr);
+}
+
+void mkb_feed_key(int xbox_vk, int down)
+{
+    if (xbox_vk == XBOX_VK_F9) {
+        if (down && !s_vk_down[XBOX_VK_F9])
+            mkb_toggle_active();
+    }
+    if (xbox_vk > 0 && xbox_vk < 256)
+        s_vk_down[xbox_vk] = down ? 1 : 0;
+}
+
+void mkb_keys_clear(void)
+{
+    memset((void *)s_vk_down, 0, sizeof s_vk_down);
+    MKB_ATOMIC_XCHG(&s_dx, 0);
+    MKB_ATOMIC_XCHG(&s_dy, 0);
+    MKB_ATOMIC_XCHG(&s_wheel, 0);
+    MKB_ATOMIC_XCHG(&s_mouse_btn, 0);
+}
+
+void mkb_feed_focus(int focused)
+{
+    MKB_ATOMIC_XCHG(&s_has_focus, focused ? 1 : 0);
+    if (!focused)
+        mkb_keys_clear();
+}
+
+int mkb_wants_relative_mouse(void)
+{
+    return mkb_enabled()
+        && MKB_ATOMIC_LOAD(&s_active) != 0
+        && MKB_ATOMIC_LOAD(&s_has_focus) != 0
+        && !overlay_is_open();
+}
+
+#ifdef _WIN32
 /* F9 is read on the input thread, so the toggle works even while the
  * game is stalled on the poll side. */
 #define MKB_TOGGLE_VK  VK_F9
@@ -186,53 +282,37 @@ static void mkb_handle_raw(HRAWINPUT h)
     if (ri->header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE *m = &ri->data.mouse;
 
-        if (!(m->usFlags & MOUSE_MOVE_ABSOLUTE)) {
-            if (m->lLastX) InterlockedAdd(&s_dx, m->lLastX);
-            if (m->lLastY) InterlockedAdd(&s_dy, m->lLastY);
-        }
+        if (!(m->usFlags & MOUSE_MOVE_ABSOLUTE))
+            mkb_feed_mouse_delta((int)m->lLastX, (int)m->lLastY);
         if (m->usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN)
-            InterlockedOr(&s_mouse_btn, 1);
+            mkb_feed_mouse_button(1, 1);
         if (m->usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP)
-            InterlockedAnd(&s_mouse_btn, ~1);
+            mkb_feed_mouse_button(1, 0);
         if (m->usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN)
-            InterlockedOr(&s_mouse_btn, 2);
+            mkb_feed_mouse_button(2, 1);
         if (m->usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP)
-            InterlockedAnd(&s_mouse_btn, ~2);
+            mkb_feed_mouse_button(2, 0);
         if (m->usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_DOWN)
-            InterlockedOr(&s_mouse_btn, 4);
+            mkb_feed_mouse_button(4, 1);
         if (m->usButtonFlags & RI_MOUSE_MIDDLE_BUTTON_UP)
-            InterlockedAnd(&s_mouse_btn, ~4);
+            mkb_feed_mouse_button(4, 0);
         if (m->usButtonFlags & RI_MOUSE_BUTTON_4_DOWN)
-            InterlockedOr(&s_mouse_btn, 8);
+            mkb_feed_mouse_button(8, 1);
         if (m->usButtonFlags & RI_MOUSE_BUTTON_4_UP)
-            InterlockedAnd(&s_mouse_btn, ~8);
+            mkb_feed_mouse_button(8, 0);
         if (m->usButtonFlags & RI_MOUSE_BUTTON_5_DOWN)
-            InterlockedOr(&s_mouse_btn, 16);
+            mkb_feed_mouse_button(16, 1);
         if (m->usButtonFlags & RI_MOUSE_BUTTON_5_UP)
-            InterlockedAnd(&s_mouse_btn, ~16);
+            mkb_feed_mouse_button(16, 0);
         if (m->usButtonFlags & RI_MOUSE_WHEEL) {
             SHORT d = (SHORT)m->usButtonData;
-            InterlockedAdd(&s_wheel, d / WHEEL_DELTA);
+            mkb_feed_wheel((int)(d / WHEEL_DELTA));
         }
     } else if (ri->header.dwType == RIM_TYPEKEYBOARD) {
         const RAWKEYBOARD *k = &ri->data.keyboard;
         UINT vk = k->VKey;
-
-        if (vk == MKB_TOGGLE_VK) {
-            if (k->Message == WM_KEYDOWN && !s_vk_down[vk & 0xFF]) {
-                LONG now = !s_active;
-                InterlockedExchange(&s_active, now);
-                fprintf(stderr, "  [MKB] %s\n", now ? "captured"
-                                                    : "released (F9)");
-                fflush(stderr);
-            }
-        }
-        if (vk && vk < 256) {
-            if (k->Message == WM_KEYDOWN || k->Message == WM_SYSKEYDOWN)
-                s_vk_down[vk] = 1;
-            else
-                s_vk_down[vk] = 0;
-        }
+        int down = (k->Message == WM_KEYDOWN || k->Message == WM_SYSKEYDOWN);
+        mkb_feed_key((int)vk, down);
     }
 }
 
@@ -283,7 +363,7 @@ static DWORD WINAPI mkb_thread(LPVOID unused)
         return 0;
     }
 
-    InterlockedExchange(&s_thread_up, 1);
+    MKB_ATOMIC_XCHG(&s_thread_up, 1);
     fprintf(stderr, "  [MKB] mouse+keyboard captured (F9 releases; "
             "sens=%.2f dz=%.2f full=%ld)\n",
             s_cfg.sens, s_cfg.dz, s_cfg.full);
@@ -293,9 +373,10 @@ static DWORD WINAPI mkb_thread(LPVOID unused)
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
-    InterlockedExchange(&s_thread_up, 0);
+    MKB_ATOMIC_XCHG(&s_thread_up, 0);
     return 0;
 }
+#endif /* _WIN32 */
 
 /* ---- poll side --------------------------------------------------------- */
 
@@ -310,17 +391,26 @@ int mkb_enabled(void)
         on = v && *v && *v != '0';
         if (on) {
             mkb_load_config();
-            if (InterlockedCompareExchange(&s_thread_up, 0, 0) == 0) {
-                static LONG started = 0;
-                if (InterlockedCompareExchange(&started, 1, 0) == 0)
+#ifdef _WIN32
+            if (MKB_ATOMIC_LOAD(&s_thread_up) == 0) {
+                static mkb_atomic_t started = 0;
+                if (MKB_ATOMIC_CAS(&started, 0, 1))
                     CloseHandle(CreateThread(NULL, 0, mkb_thread,
                                              NULL, 0, NULL));
             }
+#else
+            MKB_ATOMIC_XCHG(&s_thread_up, 1);
+            fprintf(stderr, "  [MKB] mouse+keyboard SDL2 capture active (F9 releases; "
+                    "sens=%.2f dz=%.2f full=%ld)\n",
+                    s_cfg.sens, s_cfg.dz, s_cfg.full);
+            fflush(stderr);
+#endif
         }
     }
     return on;
 }
 
+#ifdef _WIN32
 /* The recompiled game's process is the foreground one. Raw input with
  * INPUTSINK keeps arriving while the user is in another app, and the
  * mouse must go on behaving normally there. */
@@ -341,10 +431,6 @@ static int game_is_foreground(void)
 static int s_cursor_hidden = 0;
 static int s_cursor_clipped = 0;
 
-/* Hide and confine the pointer while captured. Aiming with raw deltas
- * does not move the pointer by itself, but Windows still moves it from
- * the same physical movement, so it would wander across the screen and
- * end up clicking other apps' title bars. */
 static void mkb_manage_cursor(int capture)
 {
     HWND fg = GetForegroundWindow();
@@ -379,6 +465,17 @@ static void mkb_manage_cursor(int capture)
         }
     }
 }
+#else
+static int game_is_foreground(void)
+{
+    return MKB_ATOMIC_LOAD(&s_has_focus) != 0;
+}
+
+static void mkb_manage_cursor(int capture)
+{
+    (void)capture;
+}
+#endif
 
 /* Radial deadzone compensation: an input radius in [0..1] comes out as
  * [dz..1], so the smallest mouse correction still clears the title's
@@ -419,10 +516,10 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     if (!pState || dwPort != 0 || !mkb_enabled())
         return 0;
-    if (!s_thread_up)
+    if (!MKB_ATOMIC_LOAD(&s_thread_up))
         return 0;
 
-    if (!s_active) {
+    if (!MKB_ATOMIC_LOAD(&s_active)) {
         mkb_manage_cursor(0);
         return 0;
     }
@@ -431,26 +528,26 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
      * whoever has it, and the game should read a pad at rest. */
     if (!game_is_foreground()) {
         mkb_manage_cursor(0);
-        InterlockedExchange(&s_dx, 0);
-        InterlockedExchange(&s_dy, 0);
-        InterlockedExchange(&s_mouse_btn, 0);
+        MKB_ATOMIC_XCHG(&s_dx, 0);
+        MKB_ATOMIC_XCHG(&s_dy, 0);
+        MKB_ATOMIC_XCHG(&s_mouse_btn, 0);
         return 0;
     }
 
     /* Overlay gate: when in-game overlay menu is active, free cursor and mute input */
     if (overlay_is_open()) {
         mkb_manage_cursor(0);
-        InterlockedExchange(&s_dx, 0);
-        InterlockedExchange(&s_dy, 0);
-        InterlockedExchange(&s_mouse_btn, 0);
+        MKB_ATOMIC_XCHG(&s_dx, 0);
+        MKB_ATOMIC_XCHG(&s_dy, 0);
+        MKB_ATOMIC_XCHG(&s_mouse_btn, 0);
         return 0;
     }
     mkb_manage_cursor(1);
 
-    dx    = InterlockedExchange(&s_dx, 0);
-    dy    = InterlockedExchange(&s_dy, 0);
-    wheel = InterlockedExchange(&s_wheel, 0);
-    btn   = InterlockedCompareExchange(&s_mouse_btn, 0, 0);
+    dx    = MKB_ATOMIC_XCHG(&s_dx, 0);
+    dy    = MKB_ATOMIC_XCHG(&s_dy, 0);
+    wheel = MKB_ATOMIC_XCHG(&s_wheel, 0);
+    btn   = MKB_ATOMIC_LOAD(&s_mouse_btn);
 
     memset(analog, 0, sizeof analog);
 
@@ -498,32 +595,32 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
     }
 
     /* ---- keyboard: buttons (PC FPS layout for Star Wars Battlefront II) ---- */
-    if (MK_VK(VK_SPACE))       analog[XBOX_BUTTON_A]     = 255; /* use/jump / menu select */
-    if (MK_VK('E'))            analog[XBOX_BUTTON_X]     = 255; /* enter vehicle / action */
-    if (MK_VK('R'))            analog[XBOX_BUTTON_X]     = 255; /* reload    */
-    if (MK_VK('C'))            analog[XBOX_BUTTON_B]     = 255; /* crouch / roll */
-    if (MK_VK(VK_LCONTROL))    analog[XBOX_BUTTON_B]     = 255; /* ctrl = crouch */
-    if (MK_VK(VK_LMENU))       analog[XBOX_BUTTON_B]     = 255; /* alt = crouch / roll */
-    if (MK_VK(VK_BACK))        analog[XBOX_BUTTON_B]     = 255; /* backspace = menu back */
-    if (MK_VK('Z'))            analog[XBOX_BUTTON_A]     = 255; /* Z = A button (menu select) */
-    if (MK_VK('X'))            analog[XBOX_BUTTON_B]     = 255; /* X = B button (menu back) */
-    if (MK_VK('Q'))            analog[XBOX_BUTTON_WHITE] = 255; /* grenade   */
-    if (MK_VK('F'))            analog[XBOX_BUTTON_BLACK] = 255; /* alt weapon / melee */
-    if (MK_VK('G'))            analog[XBOX_BUTTON_WHITE] = 255; /* grenade alt */
-    if (MK_VK('1') || MK_VK('2')) analog[XBOX_BUTTON_Y] = 255; /* cycle weapon */
-    if (MK_VK('3'))            analog[XBOX_BUTTON_WHITE] = 255; /* special weapon */
-    if (MK_VK('4'))            analog[XBOX_BUTTON_BLACK] = 255; /* ability / mines */
-    if (MK_VK(VK_RETURN))      b |= XBOX_GAMEPAD_START;         /* Enter = Start / pause */
-    if (MK_VK(VK_ESCAPE))      b |= XBOX_GAMEPAD_START;         /* Esc = Pause */
-    if (MK_VK(VK_TAB))         b |= XBOX_GAMEPAD_BACK;          /* Tab = Scoreboard / stats */
-    if (MK_VK('M'))            b |= XBOX_GAMEPAD_BACK;          /* M = Map / Command Post */
-    if (MK_VK(VK_LSHIFT))      b |= XBOX_GAMEPAD_LEFT_THUMB;    /* sprint */
-    if (MK_VK('V'))            b |= XBOX_GAMEPAD_RIGHT_THUMB;   /* V = zoom / view switch */
-    if (MK_VK('T'))            b |= XBOX_GAMEPAD_DPAD_UP;       /* T = squad command */
-    if (MK_VK(VK_UP))          b |= XBOX_GAMEPAD_DPAD_UP;
-    if (MK_VK(VK_DOWN))        b |= XBOX_GAMEPAD_DPAD_DOWN;
-    if (MK_VK(VK_LEFT))        b |= XBOX_GAMEPAD_DPAD_LEFT;
-    if (MK_VK(VK_RIGHT))       b |= XBOX_GAMEPAD_DPAD_RIGHT;
+    if (MK_VK(XBOX_VK_SPACE))    analog[XBOX_BUTTON_A]     = 255; /* use/jump / menu select */
+    if (MK_VK('E'))              analog[XBOX_BUTTON_X]     = 255; /* enter vehicle / action */
+    if (MK_VK('R'))              analog[XBOX_BUTTON_X]     = 255; /* reload    */
+    if (MK_VK('C'))              analog[XBOX_BUTTON_B]     = 255; /* crouch / roll */
+    if (MK_VK(XBOX_VK_LCONTROL)) analog[XBOX_BUTTON_B]     = 255; /* ctrl = crouch */
+    if (MK_VK(XBOX_VK_LMENU))    analog[XBOX_BUTTON_B]     = 255; /* alt = crouch / roll */
+    if (MK_VK(XBOX_VK_BACK))     analog[XBOX_BUTTON_B]     = 255; /* backspace = menu back */
+    if (MK_VK('Z'))              analog[XBOX_BUTTON_A]     = 255; /* Z = A button (menu select) */
+    if (MK_VK('X'))              analog[XBOX_BUTTON_B]     = 255; /* X = B button (menu back) */
+    if (MK_VK('Q'))              analog[XBOX_BUTTON_WHITE] = 255; /* grenade   */
+    if (MK_VK('F'))              analog[XBOX_BUTTON_BLACK] = 255; /* alt weapon / melee */
+    if (MK_VK('G'))              analog[XBOX_BUTTON_WHITE] = 255; /* grenade alt */
+    if (MK_VK('1') || MK_VK('2')) analog[XBOX_BUTTON_Y]    = 255; /* cycle weapon */
+    if (MK_VK('3'))              analog[XBOX_BUTTON_WHITE] = 255; /* special weapon */
+    if (MK_VK('4'))              analog[XBOX_BUTTON_BLACK] = 255; /* ability / mines */
+    if (MK_VK(XBOX_VK_RETURN))   b |= XBOX_GAMEPAD_START;         /* Enter = Start / pause */
+    if (MK_VK(XBOX_VK_ESCAPE))   b |= XBOX_GAMEPAD_START;         /* Esc = Pause */
+    if (MK_VK(XBOX_VK_TAB))      b |= XBOX_GAMEPAD_BACK;          /* Tab = Scoreboard / stats */
+    if (MK_VK('M'))              b |= XBOX_GAMEPAD_BACK;          /* M = Map / Command Post */
+    if (MK_VK(XBOX_VK_LSHIFT))   b |= XBOX_GAMEPAD_LEFT_THUMB;    /* sprint */
+    if (MK_VK('V'))              b |= XBOX_GAMEPAD_RIGHT_THUMB;   /* V = zoom / view switch */
+    if (MK_VK('T'))              b |= XBOX_GAMEPAD_DPAD_UP;       /* T = squad command */
+    if (MK_VK(XBOX_VK_UP))       b |= XBOX_GAMEPAD_DPAD_UP;
+    if (MK_VK(XBOX_VK_DOWN))     b |= XBOX_GAMEPAD_DPAD_DOWN;
+    if (MK_VK(XBOX_VK_LEFT))     b |= XBOX_GAMEPAD_DPAD_LEFT;
+    if (MK_VK(XBOX_VK_RIGHT))    b |= XBOX_GAMEPAD_DPAD_RIGHT;
 
     /* ---- wheel / middle button: cycle weapon ---- */
     if (wheel || (btn & 0x04))

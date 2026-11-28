@@ -16,7 +16,7 @@ bin/
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
-Makefile
+!Makefile
 
 # Visual Studio
 .vs/

@@ -53,13 +53,14 @@
 #include "xbox_memory_layout.h"
 #include "apu.h"
 #include "nv2a_backend.h"
-#ifdef _WIN32
 #include "gpu_resolve.h"
 #include "gpu_world.h"
+#ifdef _WIN32
 #include "host_profile.h"
 #endif
 #include "ohci.h"
 #include "cmdline_parser.h"
+#include "xnet_hle.h"
 
 #ifdef _WIN32
 #define PATH_SEPARATOR "\\"
@@ -365,7 +366,12 @@ static void load_recomp_ini(void)
         char *k = p, *v = eq + 1;
         while (*v == ' ' || *v == '\t') v++;
         k[strcspn(k, " \t\r\n")] = 0;
-        v[strcspn(v, " \t\r\n")] = 0;
+        v[strcspn(v, "\r\n")] = 0;
+        {
+            size_t vlen = strlen(v);
+            while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t'))
+                v[--vlen] = 0;
+        }
         if (*k && *v) {
             if (!_stricmp(k, "aspect")) set_env_if_unset("RECOMP_ASPECT", v);
             else if (!_stricmp(k, "res_scale")) set_env_if_unset("RECOMP_RES_SCALE", v);
@@ -392,6 +398,15 @@ static void load_recomp_ini(void)
             else if (!_stricmp(k, "mouse_full")) set_env_if_unset("RECOMP_MKB_FULL", v);
             else if (!_stricmp(k, "dispatch_gate")) set_env_if_unset("RECOMP_DISPATCH_GATE", v);
             else if (!_stricmp(k, "save_dir")) set_env_if_unset("RECOMP_SAVE_DIR", v);
+            else if (!_stricmp(k, "volume") || !_stricmp(k, "audio_volume")) set_env_if_unset("RECOMP_AUDIO_VOLUME", v);
+            else if (!_stricmp(k, "mute") || !_stricmp(k, "audio_mute")) set_env_if_unset("RECOMP_AUDIO_MUTE", v);
+            else if (!_stricmp(k, "player_name")) set_env_if_unset("RECOMP_PLAYER_NAME", v);
+            else if (!_stricmp(k, "session_name")) set_env_if_unset("RECOMP_SESSION_NAME", v);
+            else if (!_stricmp(k, "net_port_base")) set_env_if_unset("RECOMP_NET_PORT_BASE", v);
+            else if (!_stricmp(k, "bind_ip")) set_env_if_unset("RECOMP_BIND_IP", v);
+            else if (!_stricmp(k, "virtual_ip")) set_env_if_unset("RECOMP_VIRTUAL_IP", v);
+            else if (!_stricmp(k, "connect_ip")) set_env_if_unset("RECOMP_CONNECT_IP", v);
+            else if (!_stricmp(k, "connect_port")) set_env_if_unset("RECOMP_CONNECT_PORT", v);
             else if (!_strnicmp(k, "RECOMP_", 7)) set_env_if_unset(k, v);
         }
     }
@@ -435,12 +450,53 @@ static void configure_runtime(void)
     /* Load user bf2_recomp.ini before compiled defaults (caller env vars take highest priority) */
     load_recomp_ini();
 
+    /* Forward -connect / -name into RECOMP_CMDLINE (Xbox LaunchDataPage) so SWBF2's
+     * native ScriptCB_IsCmdlineJoinPending / ScriptCB_BeginJoinIP receives them cleanly. */
+    {
+        const char *existing_cmd = getenv("RECOMP_CMDLINE");
+        if (!existing_cmd || !*existing_cmd) {
+            const char *cip = getenv("RECOMP_CONNECT_IP");
+            const char *cport = getenv("RECOMP_CONNECT_PORT");
+            const char *cexplicit = getenv("RECOMP_CONNECT_PORT_EXPLICIT");
+            const char *pname = getenv("RECOMP_PLAYER_NAME");
+            char built_cmd[1024];
+            size_t pos = 0;
+            built_cmd[0] = '\0';
+            if (cip && *cip) {
+                int append_port = 0;
+                if (cport && *cport && cexplicit && cexplicit[0] == '1') {
+                    long pval = strtol(cport, NULL, 10);
+                    if (pval >= 1024 && pval <= 65534)
+                        append_port = 1;
+                }
+                if (append_port) {
+                    pos += (size_t)snprintf(built_cmd + pos, sizeof built_cmd - pos,
+                                            "/connect %s:%s", cip, cport);
+                } else {
+                    pos += (size_t)snprintf(built_cmd + pos, sizeof built_cmd - pos,
+                                            "/connect %s", cip);
+                }
+            }
+            if (pname && *pname && pos + 16 < sizeof built_cmd) {
+                snprintf(built_cmd + pos, sizeof built_cmd - pos,
+                         "%s/name %s", pos ? " " : "", pname);
+            }
+            if (built_cmd[0]) {
+                set_env_if_unset("RECOMP_CMDLINE", built_cmd);
+            }
+        }
+    }
+
+    xnet_hle_init();
+
     set_env_if_unset("RECOMP_DISPATCH_GATE", "1");
     nv2a_pb_set_software_method_handler(bf2_d3d_software_method);
 #ifdef _WIN32
-    /* Defaults for the D3D11 renderer and Win32 raw input. */
+    /* Defaults for the D3D11 renderer. */
     set_env_if_unset("RECOMP_D3D11_WORLD", "snapshot");
     set_env_if_unset("RECOMP_D3D11_RESOLVE", "snapshot");
+#endif
+    /* Shared GPU renderer (D3D11 on Windows, OpenGL 4.3+ Core on Linux) and MKB defaults. */
     set_env_if_unset("RECOMP_GPU_VSH", "1");
     set_env_if_unset("RECOMP_VISIBILITY_UAV", "1");
     set_env_if_unset("RECOMP_VISIBILITY_SPAN", "1");
@@ -455,7 +511,10 @@ static void configure_runtime(void)
     set_env_if_unset("RECOMP_WINDOW_TITLE", "Star Wars: Battlefront II - Native PC Recomp");
     set_env_if_unset("RECOMP_ANISOTROPY", "16");
     set_env_if_unset("RECOMP_CAS", "1");
+#ifdef _WIN32
     bf2_register_gpu_resolve();
+#endif
+#if defined(_WIN32) || defined(BF2_ENABLE_OPENGL)
     bf2_register_gpu_world();
 #endif
 }
@@ -632,6 +691,7 @@ static int run_guest(void)
     printf("\nGame returned. Cleaning up...\n");
 
     /* Cleanup */
+    xnet_hle_shutdown();
     xbox_kernel_shutdown();
     xbox_MemoryLayoutShutdown();
     free(xbe_data);

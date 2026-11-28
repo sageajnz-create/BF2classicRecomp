@@ -355,6 +355,10 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             overlay_toggle();
             return 0;
         }
+        if (m == WM_KEYDOWN && w == VK_F12 && !(l & (1L << 30))) {
+            InterlockedExchange(&s_screenshot_req, 1);
+            return 0;
+        }
         if (overlay_is_open() && m == WM_KEYDOWN) {
             if (w == VK_UP)     { overlay_navigate(-1); return 0; }
             if (w == VK_DOWN)   { overlay_navigate(1); return 0; }
@@ -363,10 +367,6 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (w == VK_RETURN || w == VK_SPACE) { overlay_activate(); return 0; }
             if (w == VK_TAB)    { overlay_next_tab(); return 0; }
             if (w == VK_ESCAPE) { overlay_set_open(false); return 0; }
-            return 0;
-        }
-        if (m == WM_KEYDOWN && w == VK_F12 && !(l & (1L << 30))) {
-            InterlockedExchange(&s_screenshot_req, 1);
             return 0;
         }
         xbox_InputKeySet((int)w, 1);

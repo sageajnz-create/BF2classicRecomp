@@ -5,6 +5,7 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+#include "xnet_hle.h"
 #include <math.h>
 
 /**
@@ -2805,6 +2806,7 @@ loc_003E042F: ;
  */
 void sub_003E043A(void)
 {
+    xnet_guest_sub_003E043A(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -2823,6 +2825,7 @@ loc_003E043A: ;
  */
 void sub_003E0445(void)
 {
+    xnet_guest_sub_003E0445(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -2841,6 +2844,7 @@ loc_003E0445: ;
  */
 void sub_003E0450(void)
 {
+    xnet_guest_sub_003E0450(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -2859,6 +2863,7 @@ loc_003E0450: ;
  */
 void sub_003E045B(void)
 {
+    xnet_guest_sub_003E045B(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     int _flags = 0; /* fallback flag var */
@@ -2945,6 +2950,7 @@ loc_003E0489: ;
  */
 void sub_003E0494(void)
 {
+    xnet_guest_sub_003E0494(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -2967,6 +2973,7 @@ loc_003E0494: ;
  */
 void sub_003E04A3(void)
 {
+    xnet_guest_sub_003E04A3(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
     int _flags = 0; /* fallback flag var */
@@ -3006,6 +3013,7 @@ loc_003E04B9: ;
  */
 void sub_003E04BF(void)
 {
+    xnet_guest_sub_003E04BF(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3024,6 +3032,7 @@ loc_003E04BF: ;
  */
 void sub_003E04CA(void)
 {
+    xnet_guest_sub_003E04CA(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3042,6 +3051,7 @@ loc_003E04CA: ;
  */
 void sub_003E04D5(void)
 {
+    xnet_guest_sub_003E04D5(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3060,6 +3070,7 @@ loc_003E04D5: ;
  */
 void sub_003E04E0(void)
 {
+    xnet_guest_sub_003E04E0(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3096,6 +3107,7 @@ loc_003E04EB: ;
  */
 void sub_003E04F6(void)
 {
+    xnet_guest_sub_003E04F6(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3114,6 +3126,7 @@ loc_003E04F6: ;
  */
 void sub_003E0501(void)
 {
+    xnet_guest_sub_003E0501(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -3136,6 +3149,7 @@ loc_003E0501: ;
  */
 void sub_003E0510(void)
 {
+    xnet_guest_sub_003E0510(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3154,6 +3168,7 @@ loc_003E0510: ;
  */
 void sub_003E051B(void)
 {
+    xnet_guest_sub_003E051B(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3172,6 +3187,7 @@ loc_003E051B: ;
  */
 void sub_003E0526(void)
 {
+    xnet_guest_sub_003E0526(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -3194,6 +3210,7 @@ loc_003E0526: ;
  */
 void sub_003E0535(void)
 {
+    xnet_guest_sub_003E0535(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -3234,6 +3251,7 @@ loc_003E0544: ;
  */
 void sub_003E054F(void)
 {
+    xnet_guest_sub_003E054F(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -3256,6 +3274,7 @@ loc_003E054F: ;
  */
 void sub_003E055E(void)
 {
+    xnet_guest_sub_003E055E(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -3278,6 +3297,7 @@ loc_003E055E: ;
  */
 void sub_003E056D(void)
 {
+    xnet_guest_sub_003E056D(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3318,6 +3338,7 @@ loc_003E0578: ;
  */
 void sub_003E0587(void)
 {
+    xnet_guest_sub_003E0587(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* prologue saves caller's frame */
 
@@ -3619,6 +3640,7 @@ loc_003E065B: ;
  */
 void sub_003E0660(void)
 {
+    xnet_guest_sub_003E0660(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     int _flags = 0; /* fallback flag var */
@@ -3671,6 +3693,7 @@ loc_003E0677: ;
  */
 void sub_003E0682(void)
 {
+    xnet_guest_sub_003E0682(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3689,6 +3712,7 @@ loc_003E0682: ;
  */
 void sub_003E068D(void)
 {
+    xnet_guest_sub_003E068D(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -3707,6 +3731,7 @@ loc_003E068D: ;
  */
 void sub_003E0698(void)
 {
+    xnet_guest_sub_003E0698(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -4104,6 +4129,7 @@ loc_003E08A1: ;
  */
 void sub_003E08A9(void)
 {
+    xnet_guest_sub_003E08A9(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     uint32_t _fa = 0, _fb = 0;
@@ -4141,6 +4167,7 @@ loc_003E08BD: ;
  */
 void sub_003E08C0(void)
 {
+    xnet_guest_sub_003E08C0(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     int _cf = 0; /* carry flag */
@@ -4355,6 +4382,7 @@ loc_003E09AA: ;
  */
 void sub_003E09AE(void)
 {
+    xnet_guest_sub_003E09AE(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     int _cf = 0; /* carry flag */
@@ -4578,6 +4606,7 @@ loc_003E0A3A: ;
  */
 void sub_003E0A3E(void)
 {
+    xnet_guest_sub_003E0A3E(); return;
     uint32_t ebp = 0;
     ebp = g_ebp;  /* frameless: caller's frame */
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
@@ -6788,6 +6817,7 @@ loc_003E12E4: ;
  */
 void sub_003E12EA(void)
 {
+    xnet_guest_sub_003E12EA(); return;
     int _cf = 0; /* carry flag */
 
 loc_003E12EA: ;

@@ -41,6 +41,16 @@ int mkb_enabled(void);
 /* Dynamically update live mouse tuning parameters */
 void mkb_apply_live_config(double sens, double sens_x, double sens_y, double dz, int smooth, int invert_y, long full);
 
+/* Event-loop feed API (used by SDL2 on POSIX and RawInput on Windows). */
+void mkb_feed_mouse_delta(int dx, int dy);
+void mkb_feed_mouse_button(int btn_mask, int down);
+void mkb_feed_wheel(int delta);
+void mkb_feed_key(int xbox_vk, int down);
+void mkb_feed_focus(int focused);
+void mkb_keys_clear(void);
+void mkb_toggle_active(void);
+int  mkb_wants_relative_mouse(void);
+
 /*
  * Merge the mouse+keyboard virtual pad on top of *pState, in place.
  * Buttons OR in, analog buttons take the larger value, and the aim

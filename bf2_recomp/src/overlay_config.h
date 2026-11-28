@@ -21,6 +21,11 @@ typedef struct {
     int   mouse_invert_y;   /* 0 or 1 */
     int   mouse_full;       /* 8 .. 128 */
     int   show_fps;         /* 0 or 1 */
+    int   audio_volume;     /* 0 .. 100 (software APU volume percentage) */
+    int   audio_mute;       /* 0 or 1 */
+    char  player_name[32];  /* Network profile callsign */
+    char  session_name[32]; /* Hosted LAN/System Link match title */
+    int   net_port_base;    /* 0 .. 30000 (multi-instance loopback offset) */
 } OverlayConfig;
 
 /* Initializes cfg with standard recompilation defaults */

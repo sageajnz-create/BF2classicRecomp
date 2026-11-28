@@ -32,9 +32,12 @@ cmake --build bf2_recomp/build --config Release --parallel
 .\run_swbf2.bat
 ```
 
+The Windows build disables optimization for three oversized generated source
+files to keep MSVC build times manageable.
+
 The launcher runs the Release executable with `bf2_recomp/game_files/` as
-the working directory. A build also copies the executable into that game
-directory and seeds an INI on first use. Edit the game directory's
+the working directory. With `BF2_COPY_TO_GAME_FILES=ON`, the build also copies
+the executable there and seeds an INI on first use. Edit the game directory's
 `bf2_recomp.ini` for local settings. The repository-root INI is the default
 template. Press F1 or Home for [in-game settings](CONTROLS.md#in-game-settings-overlay).
 
@@ -63,6 +66,30 @@ A prebuilt preview made on Ubuntu 24.04 requires SDL2 and glibc 2.38 or
 newer. It uses SDL2 for display, audio, and input, and the CPU for rendering.
 On Bazzite, use `swbf2_recomp` as the Steam shortcut target, set **Start In**
 to its directory, and leave the compatibility override off.
+
+### Native OpenGL preview
+
+Install the libepoxy development package and use a driver with OpenGL 4.3
+Core support. Enable the hardware renderer in a separate build directory.
+
+```sh
+cmake -S bf2_recomp -B out/build-linux-gl -DCMAKE_BUILD_TYPE=Release -DBF2_ENABLE_OPENGL=ON
+cmake --build out/build-linux-gl --parallel 4
+ctest --test-dir out/build-linux-gl --output-on-failure
+cmake --install out/build-linux-gl --prefix "$PWD/out/swbf2-linux-gl"
+```
+
+Launch from the staged directory with your extracted disc files. F1 or Home
+opens the in-game settings overlay. Set `RECOMP_GPU_WORLD=0` before launch to
+use the SDL software presenter with the same build. The standalone renderer
+tests require a display session and an OpenGL context. On a headless Linux
+machine with Mesa, run them with `xvfb-run`.
+
+```sh
+cmake -S bf2_recomp/tests/gpu_world -B out/tests/gpu-world-gl -DCMAKE_BUILD_TYPE=Release
+cmake --build out/tests/gpu-world-gl --parallel 4
+ctest --test-dir out/tests/gpu-world-gl --output-on-failure
+```
 
 ## Proton or Wine
 
