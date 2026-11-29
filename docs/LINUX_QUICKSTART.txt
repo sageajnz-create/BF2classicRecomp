@@ -1,0 +1,19 @@
+Battlefront II Recompilation
+Free native Linux x86-64 OpenGL preview
+
+Requirements
+- Linux x86-64 with glibc 2.38 or newer, SDL2 and libepoxy.
+- OpenGL 4.3 Core GPU driver.
+
+Extract the archive into a writable folder and place default.xbe, Data/ and
+media/ from your own original Xbox Battlefront II disc alongside swbf2_recomp.
+Launch ./swbf2_recomp -windowed or ./swbf2_recomp -fullscreen. In Steam, add
+swbf2_recomp as a non-Steam game, use this folder as Start In, and leave forced
+compatibility off. Press F1 or Home for the in-game settings.
+
+This package defaults to 60 FPS and eight 512-frame SDL audio buffers. The
+extra audio headroom increases latency. To carry over your own INI from
+Preview 6, set fps_limit=60 and add audio_buffer_count=8 in the Audio section.
+Keep a backup of your saves/ directory and INI before updating.
+
+Verify the files with sha256sum -c SHA256SUMS after extraction.

@@ -12,6 +12,15 @@ The CachyOS readings are from the renderer HUD during a scripted Coruscant comba
 
 The Windows desktop hub was checked in Edge and in its native WebView2 window. The native hub launched an isolated test executable, received its exit event, captured more than 4 MiB of process output, and displayed the expected 40-line log tail. The live runtime smoke verified F1 and Home, Enter suppression while the overlay was open, and settings persistence across restart. The local runtime evidence is under `logs/overlay-smoke/run-klhejvq2/`.
 
+## Native Linux packaging
+
+Build on Ubuntu 24.04 (x86-64) for the glibc 2.38 compatibility floor.
+Configure a CMake Release build with `-DBF2_ENABLE_OPENGL=ON`, build it, and
+run CTest. To stage the runtime, package defaults, quickstart and notices, run
+`sh tools/build_linux_release.sh <path-to-swbf2_recomp> <output.tar.gz>`.
+Extract the archive into a fresh directory and use `sha256sum -c SHA256SUMS`
+to verify its contents before testing it with local disc files.
+
 ## Windows setup and packaging
 
 The [player quickstart](WINDOWS_QUICKSTART.md) ships in the ZIP. The setup executable has its own Python and Tk runtime. It verifies the known Xbox executable, imports the player's ISO or extracted disc folder, and opens the game. Subsequent launches reuse the imported files. Keep the live INI, disc files, and saves in the same directory when updating.

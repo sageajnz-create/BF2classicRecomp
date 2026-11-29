@@ -399,6 +399,7 @@ static void load_recomp_ini(void)
             else if (!_stricmp(k, "dispatch_gate")) set_env_if_unset("RECOMP_DISPATCH_GATE", v);
             else if (!_stricmp(k, "save_dir")) set_env_if_unset("RECOMP_SAVE_DIR", v);
             else if (!_stricmp(k, "volume") || !_stricmp(k, "audio_volume")) set_env_if_unset("RECOMP_AUDIO_VOLUME", v);
+            else if (!_stricmp(k, "audio_buffer_count")) set_env_if_unset("RECOMP_AUDIO_BUF_COUNT", v);
             else if (!_stricmp(k, "mute") || !_stricmp(k, "audio_mute")) set_env_if_unset("RECOMP_AUDIO_MUTE", v);
             else if (!_stricmp(k, "player_name")) set_env_if_unset("RECOMP_PLAYER_NAME", v);
             else if (!_stricmp(k, "session_name")) set_env_if_unset("RECOMP_SESSION_NAME", v);
