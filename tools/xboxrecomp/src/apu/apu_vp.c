@@ -1193,6 +1193,10 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
     }
     block_size *= samples_per_block;
 
+    static int prefer_adpcm_image = -1;
+    if (prefer_adpcm_image < 0)
+        prefer_adpcm_image = apu_env_on("RECOMP_APU_ADPCM_IMAGE_RAM");
+
     int sample_count = 0;
     hwaddr stat_addr = 0;
     for (; (sample_count < num_samples_requested) && (cbo <= ebo);
@@ -1219,8 +1223,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                          word_index < (9 * samples_per_block); word_index++) {
                         hwaddr addr = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR],
                                                    0xFFFFFFFF, linear_addr);
-                        adpcm_block[word_index] =
-                            ldl_le_phys(address_space_memory, addr);
+                        memcpy(&adpcm_block[word_index],
+                               mcpx_apu_adpcm_buffer_phys(addr, prefer_adpcm_image),
+                               sizeof(adpcm_block[word_index]));
                         linear_addr += 4;
                     }
                 }

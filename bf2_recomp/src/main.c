@@ -435,6 +435,7 @@ static void configure_runtime(void)
 
     /* This title uses the Xbox's APU and the NV2A DMA pushbuffer directly. */
     set_env_if_unset("RECOMP_AC97_READY", "1");
+    set_env_if_unset("RECOMP_APU_ADPCM_IMAGE_RAM", "1");
     set_env_if_unset("RECOMP_PB_EXEC", "1");
     set_env_if_unset("RECOMP_PB_WALK", "dma");
     set_env_if_unset("RECOMP_FB_WINDOW", "1");

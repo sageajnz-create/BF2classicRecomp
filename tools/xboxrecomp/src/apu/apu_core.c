@@ -163,6 +163,17 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
     return g_apu_ram_ptr + (a & 0x03FFFFFFu);
 }
 
+/* BF2 keeps buffered effects inside its XBE image, where the same
+ * physical numbers can also name GPU textures in the contiguous window.
+ * Apply the title preference only to buffered ADPCM sample bytes. */
+uint8_t *mcpx_apu_adpcm_buffer_phys(uint64_t addr, bool prefer_image)
+{
+    uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
+    if (prefer_image && a >= g_xbox_image_lo && a < g_xbox_image_hi)
+        return g_apu_ram_ptr + a;
+    return mcpx_apu_phys(addr);
+}
+
 /* Which of the cases above resolved an address, for the RECOMP_APU_TRACE
  * per-voice line and the doorbell line: "named" (a heap page
  * MmGetPhysicalAddress named), "win" (a page the contiguous allocator handed

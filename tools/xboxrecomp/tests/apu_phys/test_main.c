@@ -123,6 +123,17 @@ int main(int argc, char **argv)
     xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)(XBOX_CONTIG_BASE + a));
     check(side(a + 0x10) == 0, "a window name of the same number keeps RAM");
 
+    /* BF2's buffered ADPCM samples can occupy an image address
+     * which also has a live contiguous-window allocation. */
+    xbox_ContiguousClaim(XBOX_CONTIG_BASE + g_xbox_image_lo, 0x1000);
+    check(side(g_xbox_image_lo) == 1, "ordinary APU reads still select the window");
+    check(mcpx_apu_adpcm_buffer_phys(g_xbox_image_lo, true) ==
+          g_apu_ram_ptr + g_xbox_image_lo, "opted-in ADPCM reads select the image");
+    check(mcpx_apu_adpcm_buffer_phys(g_xbox_image_lo, false) ==
+          mcpx_apu_phys(g_xbox_image_lo), "default ADPCM mapping matches ordinary APU reads");
+    check(mcpx_apu_adpcm_buffer_phys(c + 0x1800, true) ==
+          mcpx_apu_phys(c + 0x1800), "opted-in ADPCM keeps the mapping outside the image");
+
     /* Not heap: the image and the main stack are never recorded. */
     xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)g_xbox_image_lo);
     xbox_MmGetPhysicalAddress((PVOID)(uintptr_t)(XBOX_STACK_BASE + 0x100));
