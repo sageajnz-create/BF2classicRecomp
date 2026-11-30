@@ -2989,7 +2989,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                     }
                     stencil_update(cell, s_reg[0x0378 / 4]);
                 }
-                if (zp && s_gpu.depth_mask)
+                /* NV2A/D3D8 ZWRITEENABLE only writes depth when DEPTH_TEST_ENABLE is set. */
+                if (zp && s_gpu.depth_test && s_gpu.depth_mask)
                     *zp = z;
                 if (s_gpu.zpass_enable)
                     cnt->zpass++;
@@ -3645,7 +3646,7 @@ static int vsh_try_world_backend(void)
 
     Nv2aRenderState state;
     current_render_state(&state);
-    float *depth = (state.depth_test_enable || state.depth_write || (s_reg[0x032C / 4] && s_reg[0x0308 / 4])) ? zbuf_current(1) : NULL;
+    float *depth = (state.depth_test_enable || (s_reg[0x032C / 4] && s_reg[0x0308 / 4])) ? zbuf_current(1) : NULL;
     uint8_t *stencil = (state.stencil_enable && depth) ? stencil_for_depth(depth) : NULL;
     if (state.stencil_enable && !stencil)
         return 0;
@@ -4152,7 +4153,7 @@ static void raster_xf_triangle(XfBatchGeometry *batch, const Nv2aVshOutput *va, 
             return;
         }
         batch->surface_ready = 1;
-        if (s_gpu.depth_test || s_gpu.depth_mask || (s_world_backend && s_reg[0x032C / 4]))
+        if (s_gpu.depth_test || (s_world_backend && s_reg[0x032C / 4]))
             batch->depth = zbuf_current(1);
         if (s_world_backend && s_reg[0x032C / 4] && ((s_gpu.format >> 4) & 15) == 2)
             batch->stencil = stencil_for_depth(batch->depth);

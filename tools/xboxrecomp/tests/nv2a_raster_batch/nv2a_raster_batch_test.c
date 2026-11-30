@@ -98,11 +98,16 @@ static int close_rgb(uint32_t a, uint32_t b)
     return 1;
 }
 
-static void put_vertex(uint32_t n, float x, float y, uint32_t c)
+static void put_vertex_z(uint32_t n, float x, float y, float z, uint32_t c)
 {
-    float p[3] = { x, y, 0.0f };
+    float p[3] = { x, y, z };
     memcpy(s_mem + POS_AT + 12u * n, p, 12);
     memcpy(s_mem + DIFF_AT + 4u * n, &c, 4);
+}
+
+static void put_vertex(uint32_t n, float x, float y, uint32_t c)
+{
+    put_vertex_z(n, x, y, 0.0f, c);
 }
 
 /* A deadline, so a pool that never finishes a batch says so.
@@ -256,6 +261,68 @@ static int verify_clear_channels(uint32_t format, uint32_t bpp)
     return 1;
 }
 
+static void emit_quad_z(uint32_t q, float x0, float y0, float x1, float y1,
+                        float z, uint32_t c)
+{
+    uint32_t v = q * 6u;
+    put_vertex_z(v++, x0, y0, z, c);
+    put_vertex_z(v++, x1, y0, z, c);
+    put_vertex_z(v++, x1, y1, z, c);
+    put_vertex_z(v++, x0, y0, z, c);
+    put_vertex_z(v++, x1, y1, z, c);
+    put_vertex_z(v++, x0, y1, z, c);
+}
+
+/* NV2A/D3D8 ZWRITEENABLE must have no effect when DEPTH_TEST_ENABLE is 0. */
+static int verify_depth_write_requires_test(void)
+{
+    static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    int i;
+    uint32_t got = 0;
+
+    m(0x0208, 0x00000108u);                  /* linear A8R8G8B8, no AA */
+    m(0x0200, (uint32_t)W << 16);
+    m(0x0204, (uint32_t)H << 16);
+    m(0x020C, W * 4);
+    m(0x0210, COLOR_AT);
+    m(0x0214, 0);
+    for (i = 0; i < 16; i++)
+        mf(0x0680 + 4 * i, I[i]);
+    m(0x1E94, 0);                            /* fixed-function */
+    m(0x1720, POS_AT);  m(0x1760, 2 | (3 << 4) | (12 << 8));
+    m(0x172C, DIFF_AT); m(0x176C, 0 | (4 << 4) | (4 << 8));
+
+    emit_quad_z(0, 8, 8, 40, 40, 100.0f, 0xFF00FF00u);
+    emit_quad_z(1, 8, 8, 40, 40, 0.0f,   0xFF112233u);
+    emit_quad_z(2, 8, 8, 40, 40, 50.0f,  0xFF4488CCu);
+    emit_quad_z(3, 8, 8, 40, 40, 200.0f, 0xFFFF0000u);
+
+    m(0x1D90, 0);
+    m(0x1D94, 0xF3);
+
+    /* Establish z=100 in depth buffer. */
+    m(0x030C, 1); m(0x0354, 0x207); m(0x035C, 1);
+    draw_quads(0, 1);
+
+    /* Post-process draw at z=0 with depth_test=0, depth_mask=1 must keep z=100. */
+    m(0x030C, 0); m(0x0354, 0x203); m(0x035C, 1);
+    draw_quads(1, 2);
+
+    /* Subsequent LEQUAL draw at z=50 must pass (100 >= 50) and write z=50. */
+    m(0x030C, 1); m(0x0354, 0x203); m(0x035C, 1);
+    draw_quads(2, 3);
+
+    /* Farther LEQUAL draw at z=200 must be occluded by z=50. */
+    draw_quads(3, 4);
+
+    memcpy(&got, s_mem + COLOR_AT + 4u * (20u * W + 20u), 4);
+    if (!close_rgb(got, 0xFF4488CCu)) {
+        printf("FAIL -- depth_write without depth_test polluted Z: pixel 20,20=%08X want FF4488CC\n", got);
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -266,6 +333,9 @@ int main(int argc, char **argv)
         return verify_clear_channels(0x00000108u, 4) &&    /* linear A8R8G8B8 */
                verify_clear_channels(0x08080208u, 4) &&    /* swizzled A8R8G8B8 */
                verify_clear_channels(0x00000103u, 2) ? 0 : 1; /* linear R5G6B5 */
+    }
+    if (argc == 2 && strcmp(argv[1], "--depth-write-mask") == 0) {
+        return verify_depth_write_requires_test() ? 0 : 1;
     }
 
 #ifdef _WIN32

@@ -116,34 +116,55 @@ static int check_vertex_program(void)
     static const uint32_t position[] = {0, (1u << 21) | 0x1b, 2u << 26, (15u << 12) | (1u << 11)};
     static const uint32_t diffuse[] = {0, (1u << 21) | (7u << 13) | 0x93, 3u << 26,
                                        (15u << 12) | (1u << 11) | (3u << 3) | 1u};
+    static const float green[] = {0, 1, 0, 1};
     static const float red[] = {1, 0, 0, 1};
     static const uint32_t indices[] = {0, 1, 2};
-    static const float positions[][4] = {{80, 80, 500, 1}, {112, 80, 500, 1}, {80, 112, 500, 1}};
+    float positions[][4] = {{80, 80, 0, 1}, {112, 80, 0, 1}, {80, 112, 0, 1}};
     uint32_t words[sizeof positions / sizeof(uint32_t)];
     uint32_t instructions[2 * NV2A_VSH_GPU_INST_STRIDE];
     Nv2aCombiner raw = {.final0 = 4, .final1 = 0x1400};
     Nv2aCombinerProgram program;
-    Nv2aRenderState state = {.color_mask = 0x01010101};
+    Nv2aRenderState state = {.color_mask = 0x01010101, .depth_func = 0x203};
     Nv2aWorldDrawProgram draw = {
         .instructions = instructions, .constants = nv2a_vsh_constants_ptr(),
         .constant_count = NV2A_VSH_CONSTANTS,
         .vertex_words = words, .vertex_bytes = sizeof words,
         .attributes = {{0, 16, 2, 4}}, .indices = indices, .index_count = 3,
         .stream_mask = 1, .aa_scale = {1, 1},
-        .program = &program, .state = &state, .color = color
+        .program = &program, .state = &state, .color = color, .depth = depth,
+        .depth_stride = NV2A_WORLD_WIDTH
     };
     nv2a_vsh_set_instruction(0, position);
     nv2a_vsh_set_instruction(1, diffuse);
-    nv2a_vsh_set_constant(7, red);
-    memcpy(words, positions, sizeof positions);
     nv2a_rc_prepare(&program, &raw);
     draw.instruction_count = nv2a_vsh_export_gpu(instructions, 2, NULL, 0);
-    if (draw.instruction_count != 2 || !backend->draw_program(&draw))
+    if (draw.instruction_count != 2)
         return 0;
-    backend->sync(NULL, 0, NULL, 0);
+
+    /* Mimic BF2 bloom composite followed by 3D character draws: depth_write=1
+     * with depth_test_enable=0 at z=0 must not clobber depth before z=500. */
+    backend->clear_depth(depth, 3, 10000.0f, 0);
+    nv2a_vsh_set_constant(7, green);
+    memcpy(words, positions, sizeof positions);
+    state.depth_test_enable = 0;
+    state.depth_write = 1;
+    if (!backend->draw_program(&draw))
+        return 0;
+
+    for (unsigned i = 0; i < 3; i++)
+        positions[i][2] = 500.0f;
+    nv2a_vsh_set_constant(7, red);
+    memcpy(words, positions, sizeof positions);
+    state.depth_test_enable = 1;
+    state.depth_write = 1;
+    if (!backend->draw_program(&draw))
+        return 0;
+
+    backend->sync(NULL, 0, depth, 0);
     uint32_t pixel = color[84 * NV2A_WORLD_WIDTH + 84];
-    printf("indexed vertex program: %08X, expected FF0000FF\n", pixel);
-    return pixel == 0xFF0000FF;
+    float z = depth[84 * NV2A_WORLD_WIDTH + 84];
+    printf("indexed vertex program: %08X z=%.1f, expected FF0000FF z=500.0\n", pixel, z);
+    return pixel == 0xFF0000FF && z == 500.0f;
 }
 
 static int run_fixture(void)
@@ -516,6 +537,48 @@ static int run_fixture(void)
         settle_reports();
         ok &= expect_report(reports[0], 20, 0);
         ok &= expect_report(reports[1], 21, 1024);
+    }
+
+    /* Fixed-function draw with depth_write=1 and depth_test_enable=0 must not
+     * write to the depth buffer or block subsequent LEQUAL draws. */
+    {
+        const unsigned p = 10 * NV2A_WORLD_WIDTH + 10;
+        memset(&draw.texture[0], 0, sizeof draw.texture[0]);
+        memset(&draw.texture[1], 0, sizeof draw.texture[1]);
+        raw.stage_program = 0;
+        raw.final0 = 4;
+        raw.final1 = 0x1400;
+        nv2a_rc_prepare(&program, &raw);
+
+        draw.visibility = 0;
+        draw.depth = depth;
+        state.stencil_enable = 0;
+        state.alpha_test_enable = 0;
+        state.color_mask = 0x01010101;
+        state.depth_func = 0x203; /* LEQUAL */
+        backend->clear_depth(depth, 3, 10000.0f, 0);
+
+        state.depth_test_enable = 0;
+        state.depth_write = 1;
+        quad(0, 0, 0.0f, 0xFF112233u);
+        if (!backend->draw(&draw)) return 55;
+        backend->sync(NULL, 0, depth, 0);
+        ok &= color[p] == 0xFF112233u && depth[p] == 10000.0f;
+
+        state.depth_test_enable = 1;
+        state.depth_write = 1;
+        quad(0, 0, 500.0f, 0xFF4488CCu);
+        if (!backend->draw(&draw)) return 56;
+        backend->sync(NULL, 0, depth, 0);
+        ok &= color[p] == 0xFF4488CCu && depth[p] == 500.0f;
+
+        quad(0, 0, 750.0f, 0xFFFF0000u);
+        if (!backend->draw(&draw)) return 57;
+        backend->sync(NULL, 0, depth, 0);
+        ok &= color[p] == 0xFF4488CCu && depth[p] == 500.0f;
+        printf("depth_write without depth_test: color=%08X depth=%.1f (%s)\n",
+               color[p], depth[p],
+               (color[p] == 0xFF4488CCu && depth[p] == 500.0f) ? "PASS" : "FAIL");
     }
     ok &= check_vertex_program();
     return !ok;

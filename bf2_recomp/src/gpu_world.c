@@ -1571,11 +1571,12 @@ static D3D11_COMPARISON_FUNC compare_func(uint32_t value)
 
 static ID3D11DepthStencilState *depth_for(const Nv2aRenderState *s, const float *depth)
 {
-    unsigned write = depth && s->depth_write;
     unsigned test = depth && s->depth_test_enable;
+    unsigned write = test && s->depth_write;
     D3D11_DEPTH_STENCIL_DESC desc = {0};
     unsigned index;
-    desc.DepthEnable = test || write;
+    /* NV2A/D3D8 ZWRITEENABLE has no effect when ZENABLE (depth_test_enable) is disabled. */
+    desc.DepthEnable = test;
     desc.DepthFunc = test ? compare_func(s->depth_func) : D3D11_COMPARISON_ALWAYS;
     desc.DepthWriteMask = write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
     if (s->stencil_enable) {
@@ -2470,7 +2471,8 @@ static int draw_world(const Nv2aWorldDraw *draw)
     if (s->color_mask & 0x00FFFFFF)
         color->rgb_draws++;
     if (depth)
-        depth->dirty |= s->depth_write || (s->stencil_enable && (s->stencil_write_mask & 0xff));
+        depth->dirty |= (s->depth_test_enable && s->depth_write) ||
+                        (s->stencil_enable && (s->stencil_write_mask & 0xff));
     if (start)
         world.submit_ticks += world_ticks() - start;
     world.draws++;
@@ -3046,7 +3048,8 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
     if (s->color_mask & 0x00FFFFFF)
         color->rgb_draws++;
     if (depth)
-        depth->dirty |= s->depth_write || (s->stencil_enable && (s->stencil_write_mask & 0xff));
+        depth->dirty |= (s->depth_test_enable && s->depth_write) ||
+                        (s->stencil_enable && (s->stencil_write_mask & 0xff));
     if (start)
         world.submit_ticks += world_ticks() - start;
     world.draws++;

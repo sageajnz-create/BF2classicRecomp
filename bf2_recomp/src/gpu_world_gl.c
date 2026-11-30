@@ -1866,9 +1866,12 @@ static void apply_render_state(const Nv2aRenderState *s, const float *depth)
                 (s->color_mask & 0x00000001u) ? GL_TRUE : GL_FALSE,
                 (s->color_mask & 0x01000000u) ? GL_TRUE : GL_FALSE);
 
-    if (depth && (s->depth_test_enable || s->depth_write)) {
+    /* NV2A/D3D8 ZWRITEENABLE has no effect when ZENABLE (depth_test_enable) is
+     * disabled; post-process passes (like bloom composite) leave depth_write=1
+     * with depth_test_enable=0 and must not overwrite the scene Z buffer. */
+    if (depth && s->depth_test_enable) {
         glEnable(GL_DEPTH_TEST);
-        glDepthFunc(s->depth_test_enable ? gl_cmp_func(s->depth_func) : GL_ALWAYS);
+        glDepthFunc(gl_cmp_func(s->depth_func));
         glDepthMask(s->depth_write ? GL_TRUE : GL_FALSE);
     } else {
         glDisable(GL_DEPTH_TEST);
@@ -2321,7 +2324,8 @@ static int draw_world(const Nv2aWorldDraw *draw)
 
     color->dirty |= (s->color_mask != 0);
     if (s->color_mask & 0x00FFFFFFu) color->rgb_draws++;
-    if (depth) depth->dirty |= (s->depth_write || (s->stencil_enable && (s->stencil_write_mask & 0xFFu)));
+    if (depth) depth->dirty |= ((s->depth_test_enable && s->depth_write) ||
+                                (s->stencil_enable && (s->stencil_write_mask & 0xFFu)));
     world.draws++;
     world.draws_in_frame++;
     return 1;
@@ -2464,7 +2468,8 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
 
     color->dirty |= (s->color_mask != 0);
     if (s->color_mask & 0x00FFFFFFu) color->rgb_draws++;
-    if (depth) depth->dirty |= (s->depth_write || (s->stencil_enable && (s->stencil_write_mask & 0xFFu)));
+    if (depth) depth->dirty |= ((s->depth_test_enable && s->depth_write) ||
+                                (s->stencil_enable && (s->stencil_write_mask & 0xFFu)));
     world.draws++;
     world.draws_in_frame++;
     return 1;
