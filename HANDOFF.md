@@ -1,66 +1,53 @@
 # Port status and handoff
 
-This handoff covers the native Linux OpenGL, XNet/Direct IP, compiler, overlay, and launcher changes after `a7a3cda` (`Record preview validation and remaining release blockers`).
+This handoff covers the native Linux x64 OpenGL preview (`v0.1.0-preview.7`), the post-preview.7 troop selector depth fix (`fba6536`), workspace cleanup, and remaining release work on branch `codex/linux-preview-7`.
 
-## Native Linux x64 OpenGL release candidate (`v0.1.0-preview.6`)
+## Current state (`codex/linux-preview-7`, commit `fba6536`)
 
-- **Portable archive:** `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz`
-  - Archive SHA-256: `3aa8529317b271b09d47e19386daf12eda78cc513f3e16c13e39187800805815`
-  - Archive contains seven allowlisted files. Fresh extraction passed `sha256sum -c SHA256SUMS` and the runtime has executable permissions.
-  - Bundled `swbf2_recomp` binary (built from Git commit `baa2ca85779a950f88330f8770e80f64448a6b6a` on the Ubuntu 24.04 WSL filesystem with `gcc 13.3.0`, `CMake 3.28.3`, `-O3 -DNDEBUG -std=gnu11 -fno-strict-aliasing -fwrapv`, `-DBF2_ENABLE_OPENGL=ON`):
-    - SHA-256: `a0e60743b8cffbd09fa71def87c8be14c37f75e659369b27174251f13274076a`
-    - ELF direct dependencies: `libSDL2-2.0.so.0`, `libm.so.6`, `libepoxy.so.0`, `libc.so.6` (`GLIBC_2.38` max symbol version; no OpenSSL runtime dependency on the compiled binary)
-    - Final-source Ubuntu tests (`out/preview6-final-baa2ca8/build.log`): **5/5 CTest** (`check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets`) and **14/14 Makefile test invocations** passed (`0` failures)
-- **Extracted archive smoke check:** The rebuilt archive reached Coruscant team select at 2× HD using OpenGL 4.5 llvmpipe under Xvfb and exited with status 0 after `WM_DELETE_WINDOW`. See `out/preview6-final-baa2ca8/smoke.log` and `smoke.png` in the same directory.
+### 1. Troop selector depth-write fix (`fba6536`, post-`v0.1.0-preview.7`)
 
-## Earlier CachyOS & Ubuntu 24.04 runtime matrix (`2026-11-29`)
+- **Root cause & fix:** NV2A/D3D8 `ZWRITEENABLE` has no effect when `ZENABLE` (`depth_test_enable`) is disabled. Post-process passes (such as bloom composite) leave `depth_write=1` with `depth_test_enable=0`, which previously overwrote the scene Z buffer at `z=0` and occluded subsequent 3D character draws in the troop selector.
+  - Updated D3D11 ([`bf2_recomp/src/gpu_world.c`](bf2_recomp/src/gpu_world.c)), OpenGL ([`bf2_recomp/src/gpu_world_gl.c`](bf2_recomp/src/gpu_world_gl.c)), and the software rasterizer / NV2A executor ([`tools/xboxrecomp/src/kernel/nv2a_pb_exec.c`](tools/xboxrecomp/src/kernel/nv2a_pb_exec.c)) so `depth_write` / `depth_mask` is ignored and `depth->dirty` / depth allocation is not triggered solely by `depth_write` when `depth_test_enable` is 0.
+  - Added regression coverage in [`bf2_recomp/tests/gpu_world/check.c`](bf2_recomp/tests/gpu_world/check.c) (fixed-function and vertex-program paths) and [`tools/xboxrecomp/tests/nv2a_raster_batch/nv2a_raster_batch_test.c`](tools/xboxrecomp/tests/nv2a_raster_batch/nv2a_raster_batch_test.c) (`nv2a-depth-write-mask` in [`CMakeLists.txt`](tools/xboxrecomp/tests/nv2a_raster_batch/CMakeLists.txt)).
+- **Linux Ubuntu 24.04 build & tests (verified on `fba6536`):**
+  - Built inside `localhost/bf2-ubuntu-build:24.04` (`gcc 13.3.0`, `CMake 3.28.3`, `-O3 -DNDEBUG -std=gnu11 -fno-strict-aliasing -fwrapv`, `-DBF2_ENABLE_OPENGL=ON`):
+    - `out/build-linux-gl/swbf2_recomp` SHA-256: `be8dd33d22ed9c5cc6fdd19c387122b37f8e46202078c92334a03c0b902793d2` (bit-identical to `out/preview7-troopfix/live/swbf2_recomp` and the runtime inside `out/preview7-troopfix/BF2classicRecomp-troopfix-Linux-x64-OpenGL.tar.gz`, archive SHA-256 `ba68faf378c8e944a7f9c86c0cd6c6dfcf6f798ab216e713f380`).
+    - `out/build-linux-gl`: **5/5 CTest** passed (`check_cli_args`, `check_xnet_hle`, `check_overlay_config`, `check_overlay_draw`, `check_overlay_widgets`).
+    - `out/build-nv2a-raster-test`: **3/3 CTest** passed (`nv2a-raster-batch`, `nv2a-clear-channels`, `nv2a-depth-write-mask`).
+    - `out/build-nv2a-ffp-test`: **3/3 CTest** passed (`nv2a-ffp-backend`, `nv2a-present-sync`, `nv2a-ffp-backend-strip-winding`).
+    - `out/build-gpu-world-test/world-component` on host Bazzite RX 6650 XT (OpenGL 4.6 radeonsi): passed all **4 modes** (`snapshot`, `RECOMP_VISIBILITY_UAV=1`, `RECOMP_RES_SCALE=2`, `RECOMP_VSH_JIT=0 RECOMP_PS_JIT=0`), including `depth_write without depth_test` and `indexed vertex program`.
+  - **Live game verification:** User verified the troop selector fix interactively in `out/preview7-troopfix/live/swbf2_recomp`.
+- **Windows status:** `bf2_recomp/src/gpu_world.c` was updated for D3D11 parity and code-reviewed, but has **not** yet been compiled or tested on Windows MSVC (`fxc.exe` / D3D11) from this Linux host.
 
-1. **Compiler wraparound & UB fixes (`[NULL]` labels + Awards overlap resolved):**
-   - Added `-fno-strict-aliasing -fwrapv` to both `bf2_recomp/CMakeLists.txt` and `bf2_recomp/Makefile`.
-   - Verified on both CachyOS Clang (`out/build-cachyos-gl/swbf2_recomp`) and Ubuntu 24.04 GCC (`swbf2_recomp`):
-     - Team Select displays `Rebels`, `Empire`, `Auto Assign` cleanly (no `[NULL]`).
-     - Completed full clean-profile 2× HD Instant Action Coruscant Conquest match (`10%` reinforcements, `5` min timer) through combat, `DEFEAT`/`VICTORY`, and `Team Stats` / `Awards` (`60.0 FPS` capped). Award winner strings are cleanly right-aligned with zero overlap (`logs/cachyos/preview6-native/ubuntu-team-stats-awards.png`).
-     - Saved `profiles.dat` (`1380` bytes) and confirmed reload on restart (`Pick a Profile` -> `Player 1`).
-2. **Overlay, resolution latching, MKB input, SDL2 audio & software fallback:**
-   - Fixed `bf2_recomp/src/gpu_world_gl.c` (`world_res_scale()`) to latch `RECOMP_RES_SCALE` at boot matching Windows D3D11 `gpu_world.c`. This fixed a live `2x -> 3x/4x` sub-quadrant clipping regression in the overlay and enables the `[RESTART]` indicator (`logs/cachyos/preview6-native/cachyos-overlay-3x-restart.png`). Verified 1×, 2×, and 4× at boot cleanly.
-   - Fixed `bf2_recomp/src/overlay_menu.c` Network tab ports readout to report `Game UDP | Disc UDP | Beacon` accurately (`3658 + port_offset` for Beacon instead of `bound_disc_port` `1001`/`16001`).
-   - Verified `F1`/`Home` overlay open, `Tab` tab switching across all 4 tabs, `Down`/`Right` navigation & live `16:9 -> 16:10` aspect change, MKB input suppression while overlay is open, `Space` (`A`) MKB menu selection, `Esc` overlay close, `RECOMP_GPU_WORLD=0` software fallback (clean boot + `WM_DELETE_WINDOW` exit `0`), and SDL2 `apu_sdl2` audio mixing via `SDL_AUDIODRIVER=disk` (`407,572 / 1,503,232` non-zero 16-bit PCM samples, peak `366`, no host audio device touched).
-   - Note on automated startup scripts: on clean or saved boot, SWBF2 ignores controller `Start` until the initial splash/profile scan finishes (~27–28s from first `PAD` poll); `RECOMP_PAD_LIVE` `start:350` at `t=28.1s` dismissed `"Press START to begin."` on try 0. Note also `<exe_dir>/bf2_recomp.ini` takes precedence over CWD `bf2_recomp.ini` per `bf2_recomp/src/main.c`.
-3. **Multiplayer — System Link LAN & Direct IP end-to-end:**
-   - **Host (`PortOffset=0`, non-root Linux):** Unprivileged `<1024` UDP fallback deterministically bound `Game UDP: 16000 | Disc UDP: 16001 | Beacon: 3658`, hosted Coruscant Conquest, and exited cleanly (`0`).
-   - **System Link client (`PortOffset=1000`, `2000/2001` & Beacon `4658`):** Discovered `PLAYER 1 | 1/32 | CORUSCANT | 5 bars | MODE: CONQUEST` (`logs/cachyos/preview6-native/cachyos-sl-browser.png`), joined, spawned, moved onto Coruscant (`LAN P:1`, `Peers: 1`, `TX: 587 pkts / RX: 314 pkts`), and exited cleanly (`0`).
-   - **Direct IP implicit (`-connect 127.0.0.1`) & explicit (`-connect 127.0.0.1:16000`):** Both bypassed Xbox Live cleanly, resolved Host's unprivileged sockets via `xnet_hle.c` / `xnet_hle_guest.c` (`xnet_guest_sub_002292C0`) / `recomp_manual.c`, spawned into Coruscant (`Peers: 1`, `TX: 634 pkts / RX: 329–331 pkts`), and exited cleanly (`0`). Verified captures under `logs/cachyos/preview6-native/`.
-4. **Wine compatibility check:**
-   - Existing `bf2_recomp/build/Release/swbf2_recomp.exe` booted under `wine 11.23` (`-windowed`, `RECOMP_CMDLINE=cor1g_con`, `RECOMP_AUDIO_NO_OUTPUT=1`), reaching D3D11 3D Coruscant (`draw #938400`, BMP screenshots generated).
+### 2. Native Linux x64 OpenGL preview (`v0.1.0-preview.7`, commit `08bd5f0`)
 
-## Key source & build changes since `a7a3cda` (`git diff -w --stat`)
+- Added `audio_buffer_count` (`RECOMP_AUDIO_BUF_COUNT`) in [`bf2_recomp.ini`](bf2_recomp.ini) and [`bf2_recomp/src/main.c`](bf2_recomp/src/main.c), gated high-frequency `draw_primitive` stderr logging behind `RECOMP_PB_EXEC_VERBOSE`, and added [`tools/build_linux_release.sh`](tools/build_linux_release.sh) + [`docs/LINUX_QUICKSTART.txt`](docs/LINUX_QUICKSTART.txt) (packaging `fps_limit=60`, `audio_buffer_count=8`, `SHA256SUMS`, and license notices).
+- Tag `v0.1.0-preview.7` and the published GitHub pre-release point to `08bd5f0` (local copy at `out/preview7-native/BF2classicRecomp-v0.1.0-preview.7-Linux-x64-OpenGL.tar.gz`, SHA-256 `264aeb57f758238431bb205c82d7e5ec183fb55176fbf899bf7f139e21e09adb`), which predates `fba6536`.
 
-Run `git diff -w --stat` to review the 20 non-whitespace modified tracked files:
-- **Compiler flags:** `bf2_recomp/CMakeLists.txt`, `bf2_recomp/Makefile` (added `-fno-strict-aliasing -fwrapv`).
-- **XNet & Direct IP HLE:** `bf2_recomp/src/xnet_hle.c`, `bf2_recomp/src/xnet_hle.h`, `bf2_recomp/src/xnet_hle_guest.c`, `bf2_recomp/src/recomp_manual.c`, `bf2_recomp/src/recomp/gen/recomp_0029.c`, `bf2_recomp/tests/check_xnet_hle.c` (added `xnet_guest_sub_002292C0`, Direct IP hooks, non-root `<1024` UDP `+15000` offset, explicit `:port` handling, tests 6–8).
-- **Linux OpenGL & Overlay:** `bf2_recomp/src/gpu_world_gl.c` (SSBO `glBindBufferBase` in `update_ssbo_ring`, latched `world_res_scale()`, `world.bound_vp`/`sc` handling), `bf2_recomp/src/overlay_menu.c` (`Game UDP | Disc UDP | Beacon` label fix), `bf2_recomp/src/main.c`, `tools/xboxrecomp/src/input/xinput_device.c`, `tools/xboxrecomp/src/kernel/xbox_memory_layout.c`, `tools/xboxrecomp/src/video/fb_present_sdl.c`.
-- **Launcher & Docs:** `launcher/src/components/PlayTab.ts`, `launcher/src/components/SettingsTab.ts`, `README.md`, `docs/BUILD.md`, `docs/RELEASE.md`, `HANDOFF.md`.
-- **Line-ending note:** Windows NTFS checkout left CRLF in unmodified tracked files while `HEAD` stores LF; use `git diff -w --stat` and ensure `core.autocrlf=true` on Windows before staging/committing so spurious CRLF diffs on generated `recomp_*.c` files are not committed.
+### 3. Earlier Preview 6 baseline (`main`, commit `820d97f` / tag `v0.1.0-preview.6`)
 
-## Workspace tidying completed
+- `-fno-strict-aliasing -fwrapv` resolved `[NULL]` team labels and Awards screen text overlap; full 2x HD Coruscant Conquest match, profile reload, 1x-4x OpenGL, `F1`/`Home` overlay (`[RESTART]` latch, MKB suppression), `RECOMP_GPU_WORLD=0` software fallback, System Link LAN, and Direct IP (`-connect 127.0.0.1` implicit and `:16000` explicit) were validated on CachyOS / Ubuntu 24.04 (evidence retained in `logs/cachyos/preview6-native/`).
+- Windows x64 package `out/windows-release/BF2classicRecomp-v0.1.0-preview.6-Windows-x64.zip` (SHA-256 `28372c5c5d080913090762c6f9ab47b887139671b42167a1eff7d86c21cbfe6c`) was built from `baa2ca8` and passed 5/5 CTest, live overlay smoke (`logs/overlay-smoke/run-klhejvq2/`), and Direct IP loopback packet send (Windows join against a running host and Windows build of `fba6536` remain pending).
 
-- Purged ~75 GB of disposable sparse `Partition*.img`, `.bmp`, and duplicate `.exe` copies from `logs/lan-preview5/`, `logs/directip-verify/`, `logs/lan-verify/`, `logs/map-diag/`, removed stale `out/` scratch directories and superseded preview.1–5 installers/archives, cleaned `bf2_recomp/game_files/xbox_kernel.log`, and removed temporary `/tmp/bf2-*` run directories.
-- Kept concise `logs/cachyos/preview6-native/` evidence, `out/BF2classicRecomp-v0.1.0-preview.6-Linux-x64-OpenGL.tar.gz`, `out/preview6-native/stage/`, `out/build-cachyos-gl/`, `out/swbf2-hub/`, and `out/windows-release/{tools,build,BF2classicRecomp-v0.1.0-preview.5-Windows-x64.zip}`.
+## Environment & workflow notes for the next agent
 
-## Source review and Windows rebuild
+- **Podman / Ubuntu 24.04 builds on Bazzite:** The workspace lives on an NTFS mount, so rootless Podman requires `--security-opt label=disable`:
+  ```sh
+  podman run --rm --security-opt label=disable -v "$PWD:/src" -w /src localhost/bf2-ubuntu-build:24.04 \
+    bash -lc 'cmake --build out/build-linux-gl && ctest --test-dir out/build-linux-gl --output-on-failure'
+  ```
+  Running `out/build-gpu-world-test/world-component` directly on the Bazzite host needs `XDG_RUNTIME_DIR=/run/user/1000`.
+- **Line-ending note:** Windows NTFS checkout left CRLF in ~764 unmodified tracked files while `HEAD` stores LF. Always check real diffs with `git diff -w --stat`, ensure any edited files are LF (or `core.autocrlf=true` on Windows), and stage only explicit paths so spurious CRLF diffs on generated `recomp_*.c` files are never committed.
+- **Workspace state after cleanup:** Purged ~14 GB of disposable `Partition*.img` files from `out/preview7-troopfix/live/saves/`, `logs/linux-compat/wsl/ext4.vhdx`, stale `logs/` captures (`map-diag`, `lan-verify`, `directip-verify`, `lan-preview5`, `audio-verify`, `linux-gl-resume`, `windows-release`, `workspace`, and non-cited `overlay-smoke` runs), and superseded Preview 5/6 `out/` builds/archives. Retained `local/disc/`, `bf2_recomp/game_files/`, `bf2_recomp/build/`, `out/build-{linux-gl,gpu-world-test,nv2a-raster-test,nv2a-ffp-test}/`, `out/preview7-native/`, `out/preview7-troopfix/`, `out/swbf2-hub/`, `out/windows-release/`, `logs/cachyos/`, `logs/linux-compat/`, and `logs/overlay-smoke/run-klhejvq2/`.
 
-- The review aligned launcher mouse slider values with the stored settings and guarded guest memory teardown against an NV2A worker shutdown timeout.
-- Windows MSVC Release and the WSL OpenGL Release build each passed 5/5 CTest checks. The Linux Makefile ran 14 test invocations successfully. The launcher production build, four Windows setup unit tests, and Markdown link check passed.
-- Windows live overlay smoke on the secondary 1080p monitor verified the 60 FPS cap, overlay input suppression, setting persistence, and clean restart.
-- Windows Direct IP smoke on the secondary monitor confirmed that `-connect 127.0.0.1` reached guest launch data and sent a 9-byte datagram from UDP port 2000 to the loopback receiver on port 1000. The process exited cleanly. A Windows join against a running game host still needs verification.
-- Rebuilt and verified the 12-entry Windows package at `out/windows-release/BF2classicRecomp-v0.1.0-preview.6-Windows-x64.zip`. Its SHA-256 is `28372c5c5d080913090762c6f9ab47b887139671b42167a1eff7d86c21cbfe6c`.
+## Next steps & remaining release checks
 
-## Remaining release checks
-
-1. Hardware QA:
+1. **Windows MSVC build & verification (`fba6536`):** Rebuild `bf2_recomp/build` (`Release`), run Windows CTest (`5/5`), `bf2_recomp/tests/gpu_world` (D3D11), and `nv2a_raster_batch` (`--depth-write-mask`) to verify the `gpu_world.c` D3D11 changes, then repackage the Windows ZIP with `tools/build_windows_release.py`.
+2. **Branch & GitHub Release alignment:** Merge `codex/linux-preview-7` into `main` once Windows checks pass, and publish a matching Linux + Windows pre-release (e.g. `v0.1.0-preview.8`, or update assets since tagged `v0.1.0-preview.7` predates `fba6536`).
+3. **Hardware QA & catalog:**
    - Cross-machine System Link / Direct IP across two separate physical PCs on a LAN.
-   - Live speaker audio check on Windows & Linux target hardware (automated Linux tests avoided touching host audio per workspace rules and used `SDL_AUDIODRIVER=disk` + `RECOMP_AUDIO_NO_OUTPUT=1`).
+   - Live speaker audio check on Windows & Linux target hardware (automated Linux audio tests avoided host audio devices).
    - Physical controller input and Bazzite/SteamOS handheld acceptance.
-2. Publish the matching release archives and `SHA256SUMS` to GitHub Releases after release validation. Catalog installation remains pending. See [release documentation](docs/RELEASE.md).
+   - RecompLauncher catalog submission and end-to-end install verification. See [release documentation](docs/RELEASE.md).
 
 See [docs/BUILD.md](docs/BUILD.md), [docs/CONTROLS.md](docs/CONTROLS.md), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), [docs/RELEASE.md](docs/RELEASE.md), and [docs/history/port-log.md](docs/history/port-log.md).
