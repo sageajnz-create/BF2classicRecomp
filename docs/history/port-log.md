@@ -6,6 +6,13 @@ Checkpoint from 19 November 2026 NZDT. The goal is a fully playable and modern n
 
 > **HOST RULE (CRITICAL):** Never touch, modify, or query Windows host audio settings or audio devices under any circumstances. Keep copyrighted game assets (`*.iso`, `*.xbe`, `game_files/`, `logs/`, `.obj`) out of Git at all times.
 
+## 30 November 2026 NZDT — Recovered BF2 buffered ADPCM audio fix
+
+- The original local `715eb9a` audio fix was recovered from its preserved Codex session after it was found to be absent from the Preview 7/troop-fix branch. Buffered ADPCM effects inside BF2's XBE image had used the generic APU physical resolver; when the same physical number named a contiguous GPU allocation, the decoder consumed texture-like bytes instead of guest audio. This caused movement/battle screeching and silent menu effects. The exact five-file patch is now preserved on the release branch as `121f044` (`Read BF2 buffered ADPCM effects from the guest image`).
+- `RECOMP_APU_ADPCM_IMAGE_RAM=1` is the BF2 default. Only buffered ADPCM sample words prefer the guest image mapping; streamed audio and ordinary APU reads retain the existing resolver. The `apu_phys` fixture now covers overlapping image/window addresses, default behavior, and addresses outside the image.
+- Ubuntu 24.04 rebuild passed **5/5 main CTest** and **1/1 `apu_phys` CTest**. The combined audio + troop-selector runtime has SHA-256 `27126a928132b82e45d815de08333e9ec53d4b88323d6cb3570023363560bb67`. The user confirmed the screeching was fixed on Bazzite/PipeWire with eight 512-sample buffers and 60 FPS pacing. The 70-second monitored session closed normally without SDL underruns (`logs/live-monitor/run-20261130-154120-audio-dma-troopfix/`). Earlier analysis of this same recovered patch reduced full-scale battle-voice samples from about **18% to 0.01%** and restored missing menu sounds.
+- The troop-selector depth-write fix `fba6536` remains included. Windows MSVC/XAudio2 build and live verification of both changes remain pending.
+
 ## 23 November 2026 NZDT — Native Linux preview
 
 - The Bazzite test laptop has a GeForce 940M and was unavailable for this

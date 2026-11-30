@@ -1,10 +1,19 @@
 # Port status and handoff
 
-This handoff covers the native Linux x64 OpenGL preview (`v0.1.0-preview.7`), the post-preview.7 troop selector depth fix (`fba6536`), workspace cleanup, and remaining release work on branch `codex/linux-preview-7`.
+This handoff covers the native Linux x64 OpenGL preview (`v0.1.0-preview.7`), the post-preview.7 troop selector depth fix (`fba6536`), the recovered and live-verified BF2 buffered ADPCM audio fix (`121f044`), workspace cleanup, and remaining release work.
 
-## Current state (`codex/linux-preview-7`, commit `fba6536`)
+## Current state (`main` and `codex/linux-preview-7`, post-`121f044`)
 
-### 1. Troop selector depth-write fix (`fba6536`, post-`v0.1.0-preview.7`)
+### 1. BF2 buffered ADPCM memory-mapping fix (`121f044`, live-verified)
+
+- **Root cause & recovery:** Buffered, non-stream ADPCM effect reads used the generic APU physical-memory resolver. Where BF2's XBE image overlaps contiguous GPU allocations, that resolver selected the contiguous window, decoding texture-like bytes as audio and causing battle screeching while some menu effects decoded as silence. The original local commit `715eb9a` fixed this and received user confirmation, but was not present on the release branch; its exact five-file patch was recovered from the prior Codex session and committed as `121f044`.
+  - [`bf2_recomp/src/main.c`](bf2_recomp/src/main.c) defaults `RECOMP_APU_ADPCM_IMAGE_RAM=1`. [`apu_core.c`](tools/xboxrecomp/src/apu/apu_core.c) adds the BF2-specific buffered-ADPCM resolver, [`apu_shim.h`](tools/xboxrecomp/src/apu/apu_shim.h) declares it, and [`apu_vp.c`](tools/xboxrecomp/src/apu/apu_vp.c) uses it only for buffered ADPCM sample words; stream and ordinary APU mappings are unchanged.
+  - [`tools/xboxrecomp/tests/apu_phys/test_main.c`](tools/xboxrecomp/tests/apu_phys/test_main.c) covers an XBE image address with a simultaneous live contiguous-window allocation, default behavior, and addresses outside the image.
+- **Linux Ubuntu 24.04 build & tests:** Rebuilt `out/build-linux-gl/swbf2_recomp` inside `localhost/bf2-ubuntu-build:24.04`; main **5/5 CTest** passed and the dedicated **1/1 `apu_phys` CTest** passed. Runtime SHA-256: `27126a928132b82e45d815de08333e9ec53d4b88323d6cb3570023363560bb67`.
+- **Live game verification:** User confirmed the screeching was fixed in the rebuilt runtime with the ADPCM fix, troop selector fix, eight 512-sample SDL buffers, and 60 FPS pacing. The 70-second session exited normally with no SDL underruns (`logs/live-monitor/run-20261130-154120-audio-dma-troopfix/`). Earlier measurements for the recovered fix reduced full-scale battle-voice samples from approximately **18% to 0.01%** and restored missing menu sounds.
+- **Windows status:** The APU changes are shared with Windows but have not yet been compiled or tested with MSVC/XAudio2 from this Linux host.
+
+### 2. Troop selector depth-write fix (`fba6536`, post-`v0.1.0-preview.7`)
 
 - **Root cause & fix:** NV2A/D3D8 `ZWRITEENABLE` has no effect when `ZENABLE` (`depth_test_enable`) is disabled. Post-process passes (such as bloom composite) leave `depth_write=1` with `depth_test_enable=0`, which previously overwrote the scene Z buffer at `z=0` and occluded subsequent 3D character draws in the troop selector.
   - Updated D3D11 ([`bf2_recomp/src/gpu_world.c`](bf2_recomp/src/gpu_world.c)), OpenGL ([`bf2_recomp/src/gpu_world_gl.c`](bf2_recomp/src/gpu_world_gl.c)), and the software rasterizer / NV2A executor ([`tools/xboxrecomp/src/kernel/nv2a_pb_exec.c`](tools/xboxrecomp/src/kernel/nv2a_pb_exec.c)) so `depth_write` / `depth_mask` is ignored and `depth->dirty` / depth allocation is not triggered solely by `depth_write` when `depth_test_enable` is 0.
@@ -19,15 +28,15 @@ This handoff covers the native Linux x64 OpenGL preview (`v0.1.0-preview.7`), th
   - **Live game verification:** User verified the troop selector fix interactively in `out/preview7-troopfix/live/swbf2_recomp`.
 - **Windows status:** `bf2_recomp/src/gpu_world.c` was updated for D3D11 parity and code-reviewed, but has **not** yet been compiled or tested on Windows MSVC (`fxc.exe` / D3D11) from this Linux host.
 
-### 2. Native Linux x64 OpenGL preview (`v0.1.0-preview.7`, commit `08bd5f0`)
+### 3. Native Linux x64 OpenGL preview (`v0.1.0-preview.7`, commit `08bd5f0`)
 
 - Added `audio_buffer_count` (`RECOMP_AUDIO_BUF_COUNT`) in [`bf2_recomp.ini`](bf2_recomp.ini) and [`bf2_recomp/src/main.c`](bf2_recomp/src/main.c), gated high-frequency `draw_primitive` stderr logging behind `RECOMP_PB_EXEC_VERBOSE`, and added [`tools/build_linux_release.sh`](tools/build_linux_release.sh) + [`docs/LINUX_QUICKSTART.txt`](docs/LINUX_QUICKSTART.txt) (packaging `fps_limit=60`, `audio_buffer_count=8`, `SHA256SUMS`, and license notices).
-- Tag `v0.1.0-preview.7` and the published GitHub pre-release point to `08bd5f0` (local copy at `out/preview7-native/BF2classicRecomp-v0.1.0-preview.7-Linux-x64-OpenGL.tar.gz`, SHA-256 `264aeb57f758238431bb205c82d7e5ec183fb55176fbf899bf7f139e21e09adb`), which predates `fba6536`.
+- Tag `v0.1.0-preview.7` and the published GitHub pre-release point to `08bd5f0` (local copy at `out/preview7-native/BF2classicRecomp-v0.1.0-preview.7-Linux-x64-OpenGL.tar.gz`, SHA-256 `264aeb57f758238431bb205c82d7e5ec183fb55176fbf899bf7f139e21e09adb`), which predates both `fba6536` and `121f044`.
 
-### 3. Earlier Preview 6 baseline (`main`, commit `820d97f` / tag `v0.1.0-preview.6`)
+### 4. Earlier Preview 6 baseline (`main`, commit `820d97f` / tag `v0.1.0-preview.6`)
 
 - `-fno-strict-aliasing -fwrapv` resolved `[NULL]` team labels and Awards screen text overlap; full 2x HD Coruscant Conquest match, profile reload, 1x-4x OpenGL, `F1`/`Home` overlay (`[RESTART]` latch, MKB suppression), `RECOMP_GPU_WORLD=0` software fallback, System Link LAN, and Direct IP (`-connect 127.0.0.1` implicit and `:16000` explicit) were validated on CachyOS / Ubuntu 24.04 (evidence retained in `logs/cachyos/preview6-native/`).
-- Windows x64 package `out/windows-release/BF2classicRecomp-v0.1.0-preview.6-Windows-x64.zip` (SHA-256 `28372c5c5d080913090762c6f9ab47b887139671b42167a1eff7d86c21cbfe6c`) was built from `baa2ca8` and passed 5/5 CTest, live overlay smoke (`logs/overlay-smoke/run-klhejvq2/`), and Direct IP loopback packet send (Windows join against a running host and Windows build of `fba6536` remain pending).
+- Windows x64 package `out/windows-release/BF2classicRecomp-v0.1.0-preview.6-Windows-x64.zip` (SHA-256 `28372c5c5d080913090762c6f9ab47b887139671b42167a1eff7d86c21cbfe6c`) was built from `baa2ca8` and passed 5/5 CTest, live overlay smoke (`logs/overlay-smoke/run-klhejvq2/`), and Direct IP loopback packet send (Windows join against a running host and Windows builds of `fba6536` and `121f044` remain pending).
 
 ## Environment & workflow notes for the next agent
 
@@ -42,11 +51,11 @@ This handoff covers the native Linux x64 OpenGL preview (`v0.1.0-preview.7`), th
 
 ## Next steps & remaining release checks
 
-1. **Windows MSVC build & verification (`fba6536`):** Rebuild `bf2_recomp/build` (`Release`), run Windows CTest (`5/5`), `bf2_recomp/tests/gpu_world` (D3D11), and `nv2a_raster_batch` (`--depth-write-mask`) to verify the `gpu_world.c` D3D11 changes, then repackage the Windows ZIP with `tools/build_windows_release.py`.
-2. **Branch & GitHub Release alignment:** Merge `codex/linux-preview-7` into `main` once Windows checks pass, and publish a matching Linux + Windows pre-release (e.g. `v0.1.0-preview.8`, or update assets since tagged `v0.1.0-preview.7` predates `fba6536`).
+1. **Windows MSVC build & verification (`fba6536` + `121f044`):** Rebuild `bf2_recomp/build` (`Release`), run Windows CTest (`5/5`), `bf2_recomp/tests/gpu_world` (D3D11), `nv2a_raster_batch` (`--depth-write-mask`), and `apu_phys`, verify D3D11 depth behavior and XAudio2 playback, then repackage the Windows ZIP with `tools/build_windows_release.py`.
+2. **GitHub Release alignment:** `main` and `codex/linux-preview-7` now include the troop selector and recovered ADPCM fixes. Publish a matching Linux + Windows pre-release (e.g. `v0.1.0-preview.8`) after Windows verification; tagged `v0.1.0-preview.7` predates both fixes and its current assets must not be presented as containing them.
 3. **Hardware QA & catalog:**
    - Cross-machine System Link / Direct IP across two separate physical PCs on a LAN.
-   - Live speaker audio check on Windows & Linux target hardware (automated Linux audio tests avoided host audio devices).
+   - Live speaker audio check on Windows target hardware. Linux Bazzite/PipeWire playback of the recovered ADPCM fix is user-verified; longer gameplay acceptance remains useful.
    - Physical controller input and Bazzite/SteamOS handheld acceptance.
    - RecompLauncher catalog submission and end-to-end install verification. See [release documentation](docs/RELEASE.md).
 
