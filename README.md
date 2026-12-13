@@ -1,5 +1,7 @@
 # Star Wars: Battlefront II (2005) Recompilation
 
+[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/3568-star-wars-battlefront-ii/)
+
 An in-development x86-64 port of the original Xbox version of Battlefront II.
 The project builds the recompiled game and its host runtime. You supply the
 extracted files from your own Xbox disc.
