@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "start": {
-    "program": ["Play Battlefront II.exe"]
+    "program": ["Play Battlefront II.exe", "swbf2_recomp"]
   },
   "saves": ["{install}/game_files/saves", "{install}/saves"]
 }

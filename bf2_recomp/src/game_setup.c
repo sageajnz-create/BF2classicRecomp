@@ -815,10 +815,34 @@ static int ask_choice(const char *note)
 
 /* ── Unpack progress ──────────────────────────────────────── */
 
+#ifdef _WIN32
+/* MSVC's shlobj_core.h declares IProgressDialog without IUnknown's 3 leading
+ * slots in C mode and omits COBJMACROS wrappers, so use the exact COM ABI. */
+typedef struct Bf2ProgressDialog Bf2ProgressDialog;
+typedef struct Bf2ProgressDialogVtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(Bf2ProgressDialog *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(Bf2ProgressDialog *);
+    ULONG   (STDMETHODCALLTYPE *Release)(Bf2ProgressDialog *);
+    HRESULT (STDMETHODCALLTYPE *StartProgressDialog)(Bf2ProgressDialog *, HWND, IUnknown *, DWORD, LPCVOID);
+    HRESULT (STDMETHODCALLTYPE *StopProgressDialog)(Bf2ProgressDialog *);
+    HRESULT (STDMETHODCALLTYPE *SetTitle)(Bf2ProgressDialog *, PCWSTR);
+    HRESULT (STDMETHODCALLTYPE *SetAnimation)(Bf2ProgressDialog *, HINSTANCE, UINT);
+    BOOL    (STDMETHODCALLTYPE *HasUserCancelled)(Bf2ProgressDialog *);
+    HRESULT (STDMETHODCALLTYPE *SetProgress)(Bf2ProgressDialog *, DWORD, DWORD);
+    HRESULT (STDMETHODCALLTYPE *SetProgress64)(Bf2ProgressDialog *, ULONGLONG, ULONGLONG);
+    HRESULT (STDMETHODCALLTYPE *SetLine)(Bf2ProgressDialog *, DWORD, PCWSTR, BOOL, LPCVOID);
+    HRESULT (STDMETHODCALLTYPE *SetCancelMsg)(Bf2ProgressDialog *, PCWSTR, LPCVOID);
+    HRESULT (STDMETHODCALLTYPE *Timer)(Bf2ProgressDialog *, DWORD, LPCVOID);
+} Bf2ProgressDialogVtbl;
+struct Bf2ProgressDialog {
+    const Bf2ProgressDialogVtbl *lpVtbl;
+};
+#endif
+
 typedef struct {
     int last_pct;
 #ifdef _WIN32
-    IProgressDialog *pd;
+    Bf2ProgressDialog *pd;
     DWORD last_tick;
 #else
     pid_t pid;
@@ -842,11 +866,11 @@ static int progress_cb(void *ctx, uint64_t done, uint64_t total, const char *nam
         if (now - p->last_tick >= 100 || done == total) {
             WCHAR wname[300];
             if (widen(name, wname, 300))
-                IProgressDialog_SetLine(p->pd, 2, wname, TRUE, NULL);
-            IProgressDialog_SetProgress64(p->pd, done, total);
+                p->pd->lpVtbl->SetLine(p->pd, 2, wname, TRUE, NULL);
+            p->pd->lpVtbl->SetProgress64(p->pd, done, total);
             p->last_tick = now;
         }
-        if (IProgressDialog_HasUserCancelled(p->pd))
+        if (p->pd->lpVtbl->HasUserCancelled(p->pd))
             return 1;
     }
 #else
@@ -892,17 +916,17 @@ static int unpack_with_progress(const char *iso, const char *dest, char *err, si
 #ifdef _WIN32
     if (SUCCEEDED(CoCreateInstance(&CLSID_ProgressDialog, NULL, CLSCTX_INPROC_SERVER,
                                    &IID_IProgressDialog, (void **)&p.pd))) {
-        IProgressDialog_SetTitle(p.pd, L"" GS_TITLE);
-        IProgressDialog_SetLine(p.pd, 1, L"Unpacking your disc image. This only happens once.", FALSE, NULL);
-        IProgressDialog_SetCancelMsg(p.pd, L"Stopping...", NULL);
-        IProgressDialog_StartProgressDialog(p.pd, NULL, NULL, PROGDLG_NORMAL | PROGDLG_AUTOTIME, NULL);
+        p.pd->lpVtbl->SetTitle(p.pd, L"" GS_TITLE);
+        p.pd->lpVtbl->SetLine(p.pd, 1, L"Unpacking your disc image. This only happens once.", FALSE, NULL);
+        p.pd->lpVtbl->SetCancelMsg(p.pd, L"Stopping...", NULL);
+        p.pd->lpVtbl->StartProgressDialog(p.pd, NULL, NULL, PROGDLG_NORMAL | PROGDLG_AUTOTIME, NULL);
     } else {
         p.pd = NULL;
     }
     rc = xiso_extract_all(iso, dest, progress_cb, &p, err, errn);
     if (p.pd) {
-        IProgressDialog_StopProgressDialog(p.pd);
-        IProgressDialog_Release(p.pd);
+        p.pd->lpVtbl->StopProgressDialog(p.pd);
+        p.pd->lpVtbl->Release(p.pd);
     }
 #else
     p.pid = -1;

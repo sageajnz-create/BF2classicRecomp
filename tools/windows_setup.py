@@ -27,11 +27,13 @@ from tools.xboxrecomp.tools.xiso.xdvdfs import Xiso, XisoError
 
 
 XBE_SHA256 = "3d02643d58131613ff280ce243db0e40280d9ff5b635824b8aeb7f418dc14734"
+XBE_MAGIC = b"XBEH"
+XBE_TITLE_ID = 0x4C41001A
 DISC_FILES = ("default.xbe", "dashupdate.xbe", "downloader.xbe", "update.xbe")
 DISC_DIRECTORIES = ("Data", "media")
 RUNTIME = "swbf2_recomp.exe"
 XBE_SIZE = 5132288
-APP_VERSION = "v0.1.4"
+APP_VERSION = "v0.1.5"
 GITHUB_REPO = "sageajnz-create/BF2classicRecomp"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_UPDATE_HOSTS = (
@@ -138,12 +140,83 @@ class SetupError(Exception):
     pass
 
 
+def verify_xbe_bytes(data):
+    """Validate that data is an original Xbox Battlefront II (2005) XBE (any region/revision)."""
+    if not data or len(data) < 0x184 or data[:4] != XBE_MAGIC:
+        raise SetupError(
+            "The selected default.xbe is not a valid original Xbox executable (missing XBEH header)."
+        )
+    base_addr = struct.unpack_from("<I", data, 0x104)[0]
+    cert_addr = struct.unpack_from("<I", data, 0x118)[0]
+    cert_off = cert_addr - base_addr
+    if cert_off < 0 or cert_off + 0xB0 > len(data):
+        raise SetupError(
+            "The selected default.xbe has a malformed Xbox certificate header."
+        )
+    title_id = struct.unpack_from("<I", data, cert_off + 0x08)[0]
+    if title_id != XBE_TITLE_ID:
+        raise SetupError(
+            f"This Xbox executable is not Star Wars: Battlefront II (2005) "
+            f"(expected Title ID {XBE_TITLE_ID:08X}, got {title_id:08X}). "
+            "Select an original Xbox Battlefront II (2005) ISO/XISO or extracted disc folder."
+        )
+    return title_id
+
+
+def verify_xbe_file(path):
+    """Read and validate an Xbox default.xbe file from disk."""
+    with Path(path).open("rb") as xbe:
+        data = xbe.read()
+    return verify_xbe_bytes(data)
+
+
 def verify_xbe(digest):
+    """Legacy Rev 1 SHA-256 check kept for backwards compatibility."""
     if digest != XBE_SHA256:
         raise SetupError(
             "This copy uses a different Xbox executable. Select an original Xbox "
             "Battlefront II (2005) disc dump supported by this release."
         )
+
+
+def read_ini_game_dir(ini_path):
+    """Return [Game] game_dir from bf2_recomp.ini if configured, else None."""
+    ini_path = Path(ini_path)
+    if not ini_path.is_file():
+        return None
+    try:
+        text = ini_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    section = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith((";", "#")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if section == "game" and "=" in line:
+            k, v = line.split("=", 1)
+            if k.strip().lower() == "game_dir":
+                val = v.strip().strip('"')
+                if val:
+                    return Path(val)
+    return None
+
+
+def find_existing_game_dir(install):
+    """Locate an already-available Xbox disc directory (game_files, install, or [Game] game_dir)."""
+    install = Path(install)
+    imported = install / "game_files"
+    if has_game_files(imported):
+        return imported
+    if has_game_files(install):
+        return install
+    linked = read_ini_game_dir(install / "bf2_recomp.ini")
+    if linked is not None and has_game_files(linked):
+        return linked
+    return None
 
 
 def has_game_files(directory):
@@ -210,8 +283,7 @@ def import_disc(source, install, report=lambda _: None):
     dest = install / "game_files"
     if dest.exists() or dest.is_symlink() or dest.is_junction():
         if has_game_files(dest):
-            with (dest / "default.xbe").open("rb") as xbe:
-                verify_xbe(file_digest(xbe, "sha256").hexdigest())
+            verify_xbe_file(dest / "default.xbe")
             report(1.0)
             return
         raise SetupError(
@@ -224,15 +296,30 @@ def import_disc(source, install, report=lambda _: None):
         staging.mkdir()
         if source.is_dir():
             files = list(folder_files(source))
-            with (source / "default.xbe").open("rb") as xbe:
-                verify_xbe(file_digest(xbe, "sha256").hexdigest())
+            verify_xbe_file(source / "default.xbe")
             copy_files(files, staging, shutil.copyfile, report)
         else:
-            with Xiso(source) as image:
+            suffix = source.suffix.lower()
+            if suffix in (".zip", ".7z", ".rar", ".gz", ".tar"):
+                raise SetupError(
+                    f"'{source.name}' is a compressed archive. Extract it first, then "
+                    "select the uncompressed original Xbox .iso/.xiso image or disc folder."
+                )
+            try:
+                image_ctx = Xiso(source)
+            except XisoError as exc:
+                raise SetupError(
+                    f"Could not read '{source.name}' as an original Xbox disc image (XDVDFS). "
+                    "Make sure it is an uncompressed original Xbox Battlefront II (2005) .iso/.xiso "
+                    f"(not a PC/PS2 ISO or compressed archive). Details: {exc}"
+                ) from exc
+            with image_ctx as image:
                 entry = image.find("default.xbe")
-                if entry is None or entry.is_dir or entry.size != XBE_SIZE:
-                    raise SetupError("This image does not contain the supported Xbox executable.")
-                verify_xbe(sha256(image.read(entry)).hexdigest())
+                if entry is None or entry.is_dir or entry.size < 0x200:
+                    raise SetupError(
+                        "This disc image does not contain a valid original Xbox default.xbe."
+                    )
+                verify_xbe_bytes(image.read(entry))
                 copy_files(list(iso_files(image)), staging, image.extract, report)
         staging.rename(dest)
 
@@ -1095,8 +1182,8 @@ def player_setup(install, quick_launch=False, auto_update=True):
         root.destroy()
         return 1
 
-    imported = install / "game_files"
-    disc_present = has_game_files(imported) or has_game_files(install)
+    existing_game = find_existing_game_dir(install)
+    disc_present = existing_game is not None
 
     if quick_launch and disc_present:
         if auto_update and can_self_update(install):
@@ -1109,9 +1196,7 @@ def player_setup(install, quick_launch=False, auto_update=True):
             except (OSError, SetupError, urllib.error.URLError, ValueError, zipfile.BadZipFile):
                 cleanup_update_artifacts(install)
         try:
-            existing = imported if has_game_files(imported) else install
-            with (existing / "default.xbe").open("rb") as xbe:
-                verify_xbe(file_digest(xbe, "sha256").hexdigest())
+            verify_xbe_file(existing_game / "default.xbe")
             process = run_game(install)
             return process.wait()
         except (OSError, SetupError):
@@ -1376,9 +1461,9 @@ def player_setup(install, quick_launch=False, auto_update=True):
     # Card 3: Xbox Disc Setup
     disc_inner, _, _ = make_card(body, "XBOX DISC DATA", accent=ACCENT_EMERALD if disc_present else ACCENT_AMBER)
     disc_msg_var = tk.StringVar(
-        value="Rev 1 Xbox disc files verified in game_files — ready to deploy."
+        value="Original Xbox Battlefront II (2005) disc files verified — ready to deploy."
         if disc_present else
-        "Select your original Xbox Battlefront II (2005 Rev 1) ISO or extracted folder to import."
+        "Select your original Xbox Battlefront II (2005) ISO/XISO or extracted folder to import (all regions & revisions supported)."
     )
     tk.Label(disc_inner, textvariable=disc_msg_var, bg=BG_CARD,
              fg=ACCENT_EMERALD if disc_present else FG_MID,
@@ -1409,7 +1494,7 @@ def player_setup(install, quick_launch=False, auto_update=True):
         nonlocal disc_present
         disc_present = True
         status_badge.configure(text="DISC READY", fg=ACCENT_EMERALD, highlightbackground=ACCENT_EMERALD)
-        disc_msg_var.set("Rev 1 Xbox disc files verified in game_files — ready to deploy.")
+        disc_msg_var.set("Original Xbox Battlefront II (2005) disc files verified — ready to deploy.")
         disc_controls.pack_forget()
         progress.pack_forget()
         play_btn.configure(state="normal", cursor="hand2")
@@ -1497,9 +1582,10 @@ def player_setup(install, quick_launch=False, auto_update=True):
             return
         try:
             save_ini_settings(ini_path, vars_to_dict(), template_path if template_path.is_file() else None)
-            existing = imported if has_game_files(imported) else install
-            with (existing / "default.xbe").open("rb") as xbe:
-                verify_xbe(file_digest(xbe, "sha256").hexdigest())
+            existing = find_existing_game_dir(install)
+            if existing is None:
+                raise SetupError("No Xbox disc files found. Import an ISO/XISO or extracted disc folder first.")
+            verify_xbe_file(existing / "default.xbe")
             process = run_game(install)
         except (OSError, SetupError) as error:
             messagebox.showerror("Could not start Battlefront II", str(error), parent=root)

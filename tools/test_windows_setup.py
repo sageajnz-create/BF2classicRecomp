@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,11 +14,63 @@ import zipfile
 from tools import windows_setup
 
 
+def _make_synthetic_xbe(title_id=windows_setup.XBE_TITLE_ID, extra_size=0, marker=b""):
+    base_addr = 0x00010000
+    cert_off = 0x184
+    min_size = cert_off + 0xB0
+    buf = bytearray(min_size + extra_size)
+    buf[0:4] = b"XBEH"
+    struct.pack_into("<I", buf, 0x104, base_addr)
+    struct.pack_into("<I", buf, 0x118, base_addr + cert_off)
+    struct.pack_into("<I", buf, cert_off + 0x08, title_id)
+    if marker:
+        buf[min_size:min_size + len(marker)] = marker[:extra_size]
+    return bytes(buf)
+
+
+def _make_synthetic_xiso(path, files):
+    """Create a minimal single-directory XDVDFS image containing {name: bytes}."""
+    SECTOR = 2048
+    root_sector = 33
+    dir_buf = bytearray()
+    entries = []
+    next_sector = 34
+    for name, content in files.items():
+        name_bytes = name.encode("ascii")
+        nsectors = (len(content) + SECTOR - 1) // SECTOR
+        entries.append((name_bytes, next_sector, len(content), content))
+        next_sector += max(1, nsectors)
+
+    for idx, (name_bytes, sec, sz, _content) in enumerate(entries):
+        rec_size = (0x0E + len(name_bytes) + 3) & ~3
+        offset = len(dir_buf)
+        left = 0
+        right = 0
+        dir_buf.extend(struct.pack("<HHIIBB", left, right, sec, sz, 0, len(name_bytes)))
+        dir_buf.extend(name_bytes)
+        dir_buf.extend(b"\x00" * (rec_size - 0x0E - len(name_bytes)))
+    dir_buf.extend(b"\xFF" * (SECTOR - len(dir_buf)))
+
+    with path.open("wb") as out:
+        out.write(b"\x00" * (32 * SECTOR))
+        desc = bytearray(SECTOR)
+        desc[0:20] = b"MICROSOFT*XBOX*MEDIA"
+        struct.pack_into("<II", desc, 0x14, root_sector, SECTOR)
+        out.write(desc)
+        out.write(dir_buf)
+        for _name_bytes, _sec, _sz, content in entries:
+            out.write(content)
+            pad = (-len(content)) % SECTOR
+            if pad:
+                out.write(b"\x00" * pad)
+
+
 class WindowsSetupTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         root = Path(scratch.name)
+        self.root = root
         self.source = root / "disc"
         self.install = root / "install"
         self.source.mkdir()
@@ -26,11 +79,7 @@ class WindowsSetupTests(unittest.TestCase):
             directory = self.source / name
             directory.mkdir()
             (directory / "sample.dat").write_bytes(b"disc content")
-        image = b"synthetic executable"
-        (self.source / "default.xbe").write_bytes(image)
-        digest = patch.object(windows_setup, "XBE_SHA256", hashlib.sha256(image).hexdigest())
-        digest.start()
-        self.addCleanup(digest.stop)
+        (self.source / "default.xbe").write_bytes(_make_synthetic_xbe(extra_size=32, marker=b"rev1"))
 
     def test_folder_import_preserves_existing_install_on_repeat(self):
         (self.source / "settings.txt").write_text("outside the disc layout")
@@ -51,10 +100,79 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertEqual(list(self.install.iterdir()), [])
 
     def test_wrong_build_leaves_no_partial_install(self):
+        # Corrupt / non-XBE header
         (self.source / "default.xbe").write_bytes(b"another build")
-        with self.assertRaisesRegex(windows_setup.SetupError, "different Xbox executable"):
+        with self.assertRaisesRegex(windows_setup.SetupError, "XBEH header"):
             windows_setup.import_disc(self.source, self.install)
         self.assertEqual(list(self.install.iterdir()), [])
+
+        # Valid XBEH header but wrong Xbox Title ID (not Battlefront II 4C41001A)
+        (self.source / "default.xbe").write_bytes(_make_synthetic_xbe(title_id=0x4D530004, extra_size=16))
+        with self.assertRaisesRegex(windows_setup.SetupError, "4C41001A"):
+            windows_setup.import_disc(self.source, self.install)
+        self.assertEqual(list(self.install.iterdir()), [])
+
+    def test_alternate_revision_and_pal_xbe_accepted_folder_and_xiso(self):
+        # Folder import with different size & SHA-256 than Rev 1, same Title ID 4C41001A
+        pal_xbe = _make_synthetic_xbe(title_id=windows_setup.XBE_TITLE_ID, extra_size=256, marker=b"pal-rev0")
+        (self.source / "default.xbe").write_bytes(pal_xbe)
+        windows_setup.import_disc(self.source, self.install)
+        imported = self.install / "game_files"
+        self.assertTrue(windows_setup.has_game_files(imported))
+        self.assertEqual((imported / "default.xbe").read_bytes(), pal_xbe)
+
+        # Synthetic XISO import with another revision/size
+        install2 = self.root / "install_iso"
+        install2.mkdir()
+        rev0_xbe = _make_synthetic_xbe(title_id=windows_setup.XBE_TITLE_ID, extra_size=512, marker=b"ntsc-rev0")
+        iso_path = self.root / "bf2_rev0.iso"
+        _make_synthetic_xiso(iso_path, {
+            "default.xbe": rev0_xbe,
+            "Data": b"",  # overridden below
+        })
+        # Write a proper XISO containing default.xbe + Data/ + media/ directories
+        SECTOR = 2048
+        def _dir_rec(name, sec, sz, attr):
+            nb = name.encode("ascii")
+            rec = struct.pack("<HHIIBB", 0, 0, sec, sz, attr, len(nb)) + nb
+            pad = (-len(rec)) % 4
+            return rec + b"\x00" * pad
+
+        root_dir = (
+            _dir_rec("default.xbe", 36, len(rev0_xbe), 0x00)
+            + _dir_rec("Data", 34, SECTOR, 0x10)
+            + _dir_rec("media", 35, SECTOR, 0x10)
+        )
+        root_dir += b"\xFF" * (SECTOR - len(root_dir))
+        data_dir = _dir_rec("a.lvl", 36 + (len(rev0_xbe) + SECTOR - 1) // SECTOR, 4, 0x00)
+        data_dir += b"\xFF" * (SECTOR - len(data_dir))
+        media_dir = _dir_rec("b.mvs", 36 + (len(rev0_xbe) + SECTOR - 1) // SECTOR + 1, 4, 0x00)
+        media_dir += b"\xFF" * (SECTOR - len(media_dir))
+        with iso_path.open("wb") as out:
+            out.write(b"\x00" * (32 * SECTOR))
+            desc = bytearray(SECTOR)
+            desc[0:20] = b"MICROSOFT*XBOX*MEDIA"
+            struct.pack_into("<II", desc, 0x14, 33, SECTOR)
+            out.write(desc)
+            out.write(root_dir)
+            out.write(data_dir)
+            out.write(media_dir)
+            out.write(rev0_xbe)
+            out.write(b"\x00" * ((-len(rev0_xbe)) % SECTOR))
+            out.write(b"DATA" + b"\x00" * (SECTOR - 4))
+            out.write(b"MVS!" + b"\x00" * (SECTOR - 4))
+
+        windows_setup.import_disc(iso_path, install2)
+        self.assertTrue(windows_setup.has_game_files(install2 / "game_files"))
+        self.assertEqual((install2 / "game_files" / "default.xbe").read_bytes(), rev0_xbe)
+
+        # Compressed archive gets a helpful error message
+        archive_path = self.root / "bf2.7z"
+        archive_path.write_bytes(b"7z")
+        install3 = self.root / "install_7z"
+        install3.mkdir()
+        with self.assertRaisesRegex(windows_setup.SetupError, "compressed archive"):
+            windows_setup.import_disc(archive_path, install3)
 
     def test_unsafe_path_components_are_rejected(self):
         for component in ("..", "..\\outside", "AUX", "script:stream", "name."):

@@ -17,13 +17,14 @@ sed -e 's/^fps_limit=0$/fps_limit=60/' \
     -e 's/^; audio_buffer_count=4$/audio_buffer_count=8/' \
     "$repo_dir/bf2_recomp.ini" >"$stage/bf2_recomp.ini"
 install -m 644 "$repo_dir/docs/LINUX_QUICKSTART.txt" "$stage/START-HERE.txt"
+install -m 644 "$repo_dir/recomplauncher.json" "$stage/recomplauncher.json"
 install -m 644 "$repo_dir/tools/xboxrecomp/LICENSE" "$stage/licenses/xboxrecomp-MIT.txt"
 install -m 644 "$repo_dir/tools/xboxrecomp/NOTICE" "$stage/licenses/xboxrecomp-NOTICE.txt"
 install -m 644 "$repo_dir/tools/xboxrecomp/LICENSES/LGPL-2.1.txt" "$stage/licenses/LGPL-2.1.txt"
 
 (
     cd "$stage"
-    sha256sum START-HERE.txt bf2_recomp.ini licenses/*.txt swbf2_recomp >SHA256SUMS
+    sha256sum START-HERE.txt recomplauncher.json bf2_recomp.ini licenses/*.txt swbf2_recomp >SHA256SUMS
 )
-tar -czf "$output" -C "$stage" START-HERE.txt SHA256SUMS bf2_recomp.ini \
+tar -czf "$output" -C "$stage" START-HERE.txt SHA256SUMS recomplauncher.json bf2_recomp.ini \
     licenses/LGPL-2.1.txt licenses/xboxrecomp-MIT.txt licenses/xboxrecomp-NOTICE.txt swbf2_recomp
