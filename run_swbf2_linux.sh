@@ -6,19 +6,52 @@ fail() {
     exit 1
 }
 
+# Runs the Windows build through umu/Wine, or a native Linux build when no
+# Windows build is present. Either one asks for the Xbox disc files (image or
+# extracted folder) on first launch, so they need not be in place beforehand.
+
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+game_exe=
 if [ -n "${SWBF2_GAME_DIR:-}" ]; then
-    game_dir=$SWBF2_GAME_DIR
-elif [ -f "$script_dir/swbf2_recomp.exe" ]; then
-    game_dir=$script_dir
+    game_dir=$(CDPATH= cd -- "$SWBF2_GAME_DIR" && pwd -P) || fail "SWBF2_GAME_DIR does not exist: $SWBF2_GAME_DIR"
+    [ -f "$game_dir/swbf2_recomp.exe" ] && game_exe=$game_dir/swbf2_recomp.exe
+    [ -z "$game_exe" ] && [ -x "$game_dir/swbf2_recomp" ] && native=$game_dir/swbf2_recomp
+    [ -n "$game_exe" ] || [ -n "${native:-}" ] || fail "No swbf2_recomp.exe or swbf2_recomp in $game_dir."
 else
-    game_dir=$script_dir/bf2_recomp/game_files
+    for dir in "$script_dir" "$script_dir/bf2_recomp/game_files"; do
+        if [ -f "$dir/swbf2_recomp.exe" ]; then
+            game_dir=$dir
+            game_exe=$dir/swbf2_recomp.exe
+            break
+        fi
+    done
 fi
 
-game_dir=$(CDPATH= cd -- "$game_dir" && pwd -P) || fail 'Game directory is missing. Set SWBF2_GAME_DIR to your installation directory.'
-game_exe=$game_dir/swbf2_recomp.exe
-[ -f "$game_exe" ] || fail "Missing $game_exe. Copy the x64 Windows build into the game directory."
-[ -f "$game_dir/default.xbe" ] || fail "Missing $game_dir/default.xbe. Extract your Xbox disc files into the game directory."
+if [ -z "$game_exe" ]; then
+    if [ -z "${native:-}" ]; then
+        for candidate in \
+            "$script_dir/swbf2_recomp" \
+            "$script_dir/out/swbf2-linux-gl/swbf2_recomp" \
+            "$script_dir/out/swbf2-linux/swbf2_recomp" \
+            "$script_dir/out/build-linux-gl/swbf2_recomp" \
+            "$script_dir/out/build-linux/swbf2_recomp"; do
+            if [ -x "$candidate" ]; then
+                native=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "${native:-}" ] || fail 'No game build found. Build the native Linux target (docs/BUILD.md) or copy the x64 Windows build here.'
+
+    # The documented development location for extracted disc files.
+    if [ -z "${RECOMP_GAME_DIR:-}" ] && [ -f "$script_dir/bf2_recomp/game_files/default.xbe" ]; then
+        RECOMP_GAME_DIR=$script_dir/bf2_recomp/game_files
+        export RECOMP_GAME_DIR
+    fi
+    # Run beside the binary so its bf2_recomp.ini (and the saved disc link) is used.
+    cd -- "$(dirname -- "$native")"
+    exec "$native" "$@"
+fi
 
 runner=${SWBF2_LINUX_RUNNER:-auto}
 if [ "$runner" = auto ]; then

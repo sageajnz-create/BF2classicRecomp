@@ -30,6 +30,7 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 set(GAME_SOURCES
     src/main.c
     src/cmdline_parser.c
+    src/game_setup.c
     src/recomp_manual.c
     src/xnet_hle.c
     src/xnet_hle_guest.c
@@ -78,6 +79,7 @@ if(WIN32)
     bf2_resolve_shader(${PROJECT_NAME})
     target_link_libraries(${PROJECT_NAME} PRIVATE
         d3d11 d3dcompiler dxgi dxguid xinput winmm dbghelp ws2_32 iphlpapi
+        ole32 shell32 uuid
     )
 else()
     target_link_libraries(${PROJECT_NAME} PRIVATE pthread)

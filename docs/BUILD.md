@@ -6,9 +6,16 @@ needs those files when it starts.
 
 ## Game files
 
-Extract your original Xbox disc into `bf2_recomp/game_files/`. If those
-files are already in place, skip extraction. Use the included XISO tool with
-Python 3 if you have a disc image.
+If no disc files are found, the game asks for them on first launch. Pick a
+disc image (`.iso` / `.xiso`), which is unpacked once into `game_files/`
+beside the executable, or link a folder that already holds the extracted disc.
+The choice is saved under `[Game]` in `bf2_recomp.ini` (`game_dir`, plus
+`game_iso` for an image). Start with `-setup` to choose again, or skip the
+dialog with `-game_dir <folder>` or `-iso <image>`. On Linux the file picker
+uses `zenity` or `kdialog`, and falls back to a terminal prompt.
+
+To extract by hand instead, put the disc in `bf2_recomp/game_files/`. Use the
+included XISO tool with Python 3 if you have a disc image.
 
 ```sh
 python -m tools.xboxrecomp.tools.xiso unpack "local/disc/StarWarsBattlefrontII.iso" -o bf2_recomp/game_files

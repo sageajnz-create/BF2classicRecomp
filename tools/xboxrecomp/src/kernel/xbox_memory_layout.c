@@ -30,6 +30,12 @@
 #endif
 #if !defined(_WIN32)
 #include <unistd.h>   /* _exit */
+#include <sched.h>    /* sched_yield */
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h> /* _mm_pause */
+#else
+#define _mm_pause() ((void)0)
+#endif
 #endif
 
 /* XBE header field offsets (per xboxdevwiki.net/Xbe) */

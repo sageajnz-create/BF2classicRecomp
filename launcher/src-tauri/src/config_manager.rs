@@ -133,7 +133,7 @@ impl RecompConfig {
             return Ok(config);
         }
 
-        let ini = Ini::load_from_file(path).map_err(|e| e.to_string())?;
+        let ini = load_ini(path).map_err(|e| e.to_string())?;
 
         if let Some(graphics) = ini.section(Some("Graphics")) {
             if let Some(v) = graphics.get("aspect") { config.aspect = v.to_string(); }
@@ -190,7 +190,7 @@ impl RecompConfig {
 
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
         let mut ini = if path.exists() {
-            Ini::load_from_file(path).unwrap_or_else(|_| Ini::new())
+            load_ini(path).unwrap_or_else(|_| Ini::new())
         } else {
             Ini::new()
         };
@@ -238,7 +238,10 @@ impl RecompConfig {
             .set("session_name", &self.session_name)
             .set("net_port_base", self.net_port_base.to_string());
 
-        ini.write_to_file(path).map_err(|e| e.to_string())?;
+        // The game reads values verbatim, so write them that way: escaping
+        // would double every backslash in a Windows game_dir / save_dir.
+        let opt = ini::WriteOption { escape_policy: ini::EscapePolicy::Nothing, ..Default::default() };
+        ini.write_to_file_opt(path, opt).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -282,6 +285,13 @@ impl RecompConfig {
 
         map
     }
+}
+
+/// Load bf2_recomp.ini the way the game reads it: backslashes are literal, so
+/// `game_dir=C:\Games\BF2` keeps its separators.
+pub fn load_ini(path: &Path) -> Result<Ini, ini::Error> {
+    let opt = ini::ParseOption { enabled_escape: false, ..Default::default() };
+    Ini::load_from_file_opt(path, opt)
 }
 
 pub fn locate_ini_path() -> PathBuf {

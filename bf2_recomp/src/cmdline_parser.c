@@ -64,8 +64,8 @@ static int get_next_token(RecompArgs *args, char *token_out, size_t max_len)
 
 static void parse_args(RecompArgs *args)
 {
-    char token[256];
-    char next_val[256];
+    char token[1024];
+    char next_val[1024];
 
     while (get_next_token(args, token, sizeof(token))) {
         /* Check for -connect <ip>[:<port>] */
@@ -145,6 +145,21 @@ static void parse_args(RecompArgs *args)
         }
         else if (_stricmp(token, "-noshow_fps") == 0) {
             RECOMP_SETENV("RECOMP_SHOW_FPS", "0");
+        }
+        /* Disc files: link a folder or image for this run, or rerun setup */
+        else if (_stricmp(token, "-game_dir") == 0 || _stricmp(token, "--game_dir") == 0 ||
+                 _stricmp(token, "--game-dir") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_GAME_DIR", next_val);
+            }
+        }
+        else if (_stricmp(token, "-iso") == 0 || _stricmp(token, "--iso") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_GAME_ISO", next_val);
+            }
+        }
+        else if (_stricmp(token, "-setup") == 0 || _stricmp(token, "--setup") == 0) {
+            RECOMP_SETENV("RECOMP_SETUP", "1");
         }
     }
 }

@@ -227,6 +227,17 @@ pub fn toggle_mod(game_dir: &Path, mod_id: &str, enable: bool) -> Result<(), Str
 }
 
 pub fn locate_game_dir() -> PathBuf {
+    // A folder linked by the game's first-launch setup ([Game] game_dir).
+    let ini_path = crate::config_manager::locate_ini_path();
+    if let Ok(ini) = crate::config_manager::load_ini(&ini_path) {
+        if let Some(dir) = ini.section(Some("Game")).and_then(|s| s.get("game_dir")) {
+            let dir = PathBuf::from(dir.trim());
+            if dir.join("default.xbe").is_file() {
+                return dir;
+            }
+        }
+    }
+
     let candidates = [
         PathBuf::from("game_files"),
         PathBuf::from("../game_files"),

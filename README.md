@@ -16,7 +16,8 @@ extracted files from your own Xbox disc.
 
 ## Get started
 
-1. [Extract the Xbox disc files](docs/BUILD.md#game-files) into `bf2_recomp/game_files/`.
+1. Have your Xbox disc image or its extracted files ready. On first launch the
+   game asks for them with the system file picker ([details](docs/BUILD.md#game-files)).
 2. Follow the build guide for your platform. On Windows, build the Release
    target and run `run_swbf2.bat`. On Linux, run the staged `swbf2_recomp`
    from the directory containing your disc files.
