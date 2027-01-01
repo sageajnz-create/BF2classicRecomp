@@ -481,3 +481,71 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertIn("--quick-launch", content)
         self.assertIn("--no-update", content)
         self.assertIn("Play Battlefront II.exe", content)
+
+    def test_prepare_flow_progress_and_wrong_input(self):
+        # Fresh import from extracted folder emits progress lines and completes with 0.
+        buf = io.StringIO()
+        stale = self.install / ".disc-import-stale123"
+        stale.mkdir()
+        (stale / "partial.bin").write_bytes(b"leftover")
+        rc = windows_setup.run_prepare(self.install, source=self.source, stream=buf)
+        self.assertEqual(rc, 0)
+        self.assertFalse(stale.exists())
+        self.assertTrue(windows_setup.has_game_files(self.install / "game_files"))
+        lines = buf.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith("progress 0.01 "))
+        self.assertTrue(lines[-1].startswith("progress 1 "))
+
+        # Re-run without --game (e.g. after Free Up Space) exits 0 with Already set up.
+        buf2 = io.StringIO()
+        rc2 = windows_setup.run_prepare(self.install, source=None, stream=buf2)
+        self.assertEqual(rc2, 0)
+        lines2 = buf2.getvalue().splitlines()
+        self.assertEqual(lines2[-1], "progress 1 Already set up")
+
+        # Missing game_files and no --game emits wrong-input game.
+        empty_install = self.root / "empty_install"
+        empty_install.mkdir()
+        buf3 = io.StringIO()
+        rc3 = windows_setup.run_prepare(empty_install, source=None, stream=buf3)
+        self.assertEqual(rc3, 1)
+        self.assertTrue(buf3.getvalue().startswith("progress 0.01 "))
+        self.assertIn("\nwrong-input game ", buf3.getvalue())
+
+        # Invalid source emits wrong-input game.
+        bad_source = self.root / "bad_disc"
+        bad_source.mkdir()
+        (bad_source / "default.xbe").write_bytes(_make_synthetic_xbe(title_id=0x4D530004))
+        for name in ("Data", "media"):
+            (bad_source / name).mkdir()
+        buf4 = io.StringIO()
+        rc4 = windows_setup.run_prepare(empty_install, source=bad_source, stream=buf4)
+        self.assertEqual(rc4, 1)
+        self.assertIn("\nwrong-input game ", buf4.getvalue())
+        self.assertIn("4C41001A", buf4.getvalue())
+
+    def test_recomplauncher_env_disables_registry_writes(self):
+        hw = {"has_hybrid_gpu": True}
+        with patch.dict("os.environ", {"RECOMPLAUNCHER": "1"}):
+            self.assertTrue(windows_setup._is_recomplauncher())
+            self.assertFalse(windows_setup.ensure_high_perf_gpu_preference(self.install, hw))
+
+    def test_recomplauncher_manifest_easy_setup_contract(self):
+        manifest_path = Path(__file__).resolve().parents[1] / "recomplauncher.json"
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["format"], 1)
+        self.assertEqual(data["repo"], "sageajnz-create/BF2classicRecomp")
+        self.assertIn("Play Battlefront II.exe", data["start"]["program"])
+        self.assertEqual(len(data["inputs"]), 1)
+        game_in = data["inputs"][0]
+        self.assertEqual(game_in["id"], "game")
+        self.assertEqual(game_in["role"], "game")
+        self.assertEqual(game_in["check"]["file"], "default.xbe")
+        self.assertEqual(game_in["check"]["xdvdfs"], "default.xbe")
+        prep = data["prepare"]
+        self.assertEqual(prep["program"], ["Play Battlefront II.exe"])
+        self.assertIn("--game={input:game}", prep["args"])
+        self.assertIn("--prepare", prep["args"])
+        self.assertTrue(prep["keeps_copy"])
+        self.assertEqual(prep["done"], ["{install}/game_files/default.xbe"])
+        self.assertEqual(data["folders"]["game"], [{"path": "{install}/game_files"}])

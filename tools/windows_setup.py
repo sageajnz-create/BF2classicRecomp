@@ -33,7 +33,7 @@ DISC_FILES = ("default.xbe", "dashupdate.xbe", "downloader.xbe", "update.xbe")
 DISC_DIRECTORIES = ("Data", "media")
 RUNTIME = "swbf2_recomp.exe"
 XBE_SIZE = 5132288
-APP_VERSION = "v0.1.5"
+APP_VERSION = "v0.1.6"
 GITHUB_REPO = "sageajnz-create/BF2classicRecomp"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_UPDATE_HOSTS = (
@@ -279,7 +279,46 @@ def copy_files(files, staging, copy_one, report):
         raise SetupError("The import is missing game data. Choose a complete disc dump.")
 
 
+def _is_recomplauncher():
+    return os.environ.get("RECOMPLAUNCHER") == "1"
+
+
+def _emit_line(stream, text):
+    """Write a single UTF-8 line to stdout/stderr, attaching Windows pipe handles if windowed."""
+    line = f"{text}\n"
+    if stream is None and sys.platform == "win32":
+        try:
+            std_id = -11  # STD_OUTPUT_HANDLE
+            handle = ctypes.windll.kernel32.GetStdHandle(std_id)
+            if handle and handle != -1:
+                data = line.encode("utf-8", errors="replace")
+                written = wintypes.DWORD(0)
+                ctypes.windll.kernel32.WriteFile(handle, data, len(data), ctypes.byref(written), None)
+        except Exception:
+            pass
+        return
+    if stream is None:
+        return
+    try:
+        stream.write(line)
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _cleanup_stale_imports(install):
+    """Remove leftover .disc-import-* folders from a previously cancelled import."""
+    install = Path(install)
+    try:
+        for child in install.iterdir():
+            if child.is_dir() and child.name.startswith(".disc-import-"):
+                shutil.rmtree(child, ignore_errors=True)
+    except OSError:
+        pass
+
+
 def import_disc(source, install, report=lambda _: None):
+    _cleanup_stale_imports(install)
     dest = install / "game_files"
     if dest.exists() or dest.is_symlink() or dest.is_junction():
         if has_game_files(dest):
@@ -704,7 +743,7 @@ def recommend_settings(hw):
 
 def ensure_high_perf_gpu_preference(install, hw=None):
     """Assign High Performance discrete GPU preference for swbf2_recomp.exe on hybrid systems."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or _is_recomplauncher():
         return False
     if hw is not None and not hw.get("has_hybrid_gpu"):
         return False
@@ -1711,10 +1750,66 @@ def player_setup(install, quick_launch=False, auto_update=True):
     return process.wait() if process is not None else 0
 
 
+def run_prepare(install, source=None, stream=None):
+    """Headless RecompLauncher prepare step emitting progress / wrong-input lines."""
+    if stream is None:
+        stream = sys.stdout
+    install = Path(install)
+    dest = install / "game_files"
+    _cleanup_stale_imports(install)
+    _emit_line(stream, "progress 0.01 Checking your Xbox disc")
+
+    # Already imported and verified (e.g. update re-run or after Free Up Space).
+    if dest.exists() and not dest.is_symlink() and not dest.is_junction() and has_game_files(dest):
+        try:
+            verify_xbe_file(dest / "default.xbe")
+        except SetupError as error:
+            reason = " ".join(str(error).split())
+            _emit_line(stream, f"wrong-input game {reason}")
+            return 1
+        _emit_line(stream, "progress 1 Already set up")
+        return 0
+
+    if source is None:
+        _emit_line(
+            stream,
+            "wrong-input game Game files are missing. Select your original Xbox Battlefront II (2005) disc again.",
+        )
+        return 1
+
+    last_pct = [-1]
+
+    def report(fraction):
+        pct = max(0, min(100, int(round(fraction * 100))))
+        if pct == last_pct[0]:
+            return
+        last_pct[0] = pct
+        # Map 0..100% into 0.02..0.99 so 0.01 stays reserved for checking and 1 for completion.
+        scaled = 0.02 + 0.97 * (pct / 100.0)
+        _emit_line(stream, f"progress {scaled:.2f} Importing Battlefront II disc ({pct}%)")
+
+    try:
+        import_disc(Path(source), install, report=report)
+    except (SetupError, XisoError) as error:
+        reason = " ".join(str(error).split())
+        _emit_line(stream, f"wrong-input game {reason}")
+        return 1
+    except (OSError, RecursionError) as error:
+        _emit_line(stream, " ".join(str(error).split()))
+        return 1
+
+    _emit_line(stream, "progress 1 Ready to play")
+    return 0
+
+
 def main():
     install = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
     parser = argparse.ArgumentParser()
     parser.add_argument("--import-only", type=Path)
+    parser.add_argument("--prepare", action="store_true",
+                        help="Run headless RecompLauncher Easy Setup import with progress output.")
+    parser.add_argument("--game", type=Path,
+                        help="Path to original Xbox ISO/XISO or extracted disc folder (used with --prepare).")
     parser.add_argument("--install-dir", type=Path, default=install)
     parser.add_argument("--auto-tune", action="store_true",
                         help="Detect hardware, write optimal bf2_recomp.ini, and exit.")
@@ -1726,7 +1821,11 @@ def main():
                         help="Check GitHub Releases for a newer version and exit.")
     args = parser.parse_args()
     install = args.install_dir.resolve()
+    auto_update = (not args.no_update) and (not _is_recomplauncher())
     if args.check_update:
+        if _is_recomplauncher():
+            _emit_line(sys.stdout, f"Updates disabled under RecompLauncher ({APP_VERSION})")
+            return 0
         try:
             release = fetch_latest_release()
         except (OSError, SetupError, urllib.error.URLError, ValueError) as error:
@@ -1741,6 +1840,8 @@ def main():
         if sys.stdout is not None:
             print(msg)
         return 0
+    if args.prepare:
+        return run_prepare(install, source=args.game)
     if args.import_only:
         try:
             import_disc(args.import_only, install)
@@ -1768,7 +1869,7 @@ def main():
         except OSError:
             pass
         return 0
-    return player_setup(install, quick_launch=args.quick_launch, auto_update=not args.no_update)
+    return player_setup(install, quick_launch=args.quick_launch, auto_update=auto_update)
 
 
 if __name__ == "__main__":

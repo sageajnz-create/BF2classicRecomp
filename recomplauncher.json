@@ -1,8 +1,35 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
+  "repo": "sageajnz-create/BF2classicRecomp",
   "start": {
     "program": ["Play Battlefront II.exe", "swbf2_recomp"]
+  },
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Original Xbox Battlefront II (2005) disc",
+      "help": "Uncompressed .iso/.xiso image or extracted disc folder (all regions & revisions supported).",
+      "role": "game",
+      "formats": [
+        { "type": "file", "extensions": ["iso", "xiso"] },
+        { "type": "folder" }
+      ],
+      "check": {
+        "file": "default.xbe",
+        "xdvdfs": "default.xbe"
+      }
+    }
+  ],
+  "prepare": {
+    "program": ["Play Battlefront II.exe"],
+    "args": ["--prepare", "--install-dir={install}", "--game={input:game}"],
+    "label": "Importing Xbox Battlefront II disc files",
+    "done": ["{install}/game_files/default.xbe"],
+    "keeps_copy": true
+  },
+  "folders": {
+    "game": [{ "path": "{install}/game_files" }]
   },
   "saves": ["{install}/game_files/saves", "{install}/saves"]
 }
