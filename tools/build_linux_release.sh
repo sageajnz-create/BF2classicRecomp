@@ -13,9 +13,10 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/licenses"
 install -m 755 "$runtime" "$stage/swbf2_recomp"
-sed -e 's/^fps_limit=0$/fps_limit=60/' \
-    -e 's/^; audio_buffer_count=4$/audio_buffer_count=8/' \
-    "$repo_dir/bf2_recomp.ini" >"$stage/bf2_recomp.ini"
+tr -d '\r' <"$repo_dir/bf2_recomp.ini" | sed \
+    -e 's/^fps_limit=0$/fps_limit=60/' \
+    -e 's/^audio_buffer_count=[0-9][0-9]*$/audio_buffer_count=8/' \
+    >"$stage/bf2_recomp.ini"
 install -m 644 "$repo_dir/docs/LINUX_QUICKSTART.txt" "$stage/START-HERE.txt"
 install -m 644 "$repo_dir/recomplauncher.json" "$stage/recomplauncher.json"
 install -m 644 "$repo_dir/tools/xboxrecomp/LICENSE" "$stage/licenses/xboxrecomp-MIT.txt"

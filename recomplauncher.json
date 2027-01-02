@@ -22,7 +22,7 @@
     }
   ],
   "prepare": {
-    "program": ["Play Battlefront II.exe"],
+    "program": ["Play Battlefront II.exe", "swbf2_recomp"],
     "args": ["--prepare", "--install-dir={install}", "--game={input:game}"],
     "label": "Importing Xbox Battlefront II disc files",
     "done": ["{install}/game_files/default.xbe"],

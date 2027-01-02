@@ -776,8 +776,12 @@ int main(int argc, char **argv)
     (void)argc;
     (void)argv;
     parse_recomp_cmdline(GetCommandLineA());
+    if (getenv("RECOMP_PREPARE"))
+        return game_setup_prepare(getenv("RECOMP_INSTALL_DIR"), getenv("RECOMP_PREPARE_GAME"));
 #else
     parse_recomp_args(argc, argv);
+    if (getenv("RECOMP_PREPARE"))
+        return game_setup_prepare(getenv("RECOMP_INSTALL_DIR"), getenv("RECOMP_PREPARE_GAME"));
     struct sigaction action = {0};
     action.sa_sigaction = posix_mmio_handler;
     action.sa_flags = SA_SIGINFO;

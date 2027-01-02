@@ -710,7 +710,7 @@ static const char *PS_GL_PREAMBLE =
 "    uvec4 alpha_state;\n"
 "    vec2 half_dim;\n"
 "    uint visibility_slot;\n"
-"    float pad;\n"
+"    uint clip_plane_mode;\n"
 "};\n"
 "layout(location = 0) noperspective in vec4 v_diffuse;\n"
 "layout(location = 1) noperspective in vec4 v_specular;\n"
@@ -828,6 +828,21 @@ static GLuint compile_ps_gl(const PsJitKey *k)
                 ridx, s, s, s);
         } else if (mode == 4u) {
             sb_appendf(&sb, "    vec4 r%u = clamp(v_tc%u, 0.0, 1.0);\n", ridx, s);
+        } else if (mode == 5u) {
+            sb_appendf(&sb,
+                "    uint _cpm%u = (clip_plane_mode >> %uu) & 15u;\n"
+                "    if ((((_cpm%u & 1u) != 0u) ? (v_tc%u.x >= 0.0) : (v_tc%u.x < 0.0)) ||\n"
+                "        (((_cpm%u & 2u) != 0u) ? (v_tc%u.y >= 0.0) : (v_tc%u.y < 0.0)) ||\n"
+                "        (((_cpm%u & 4u) != 0u) ? (v_tc%u.z >= 0.0) : (v_tc%u.z < 0.0)) ||\n"
+                "        (((_cpm%u & 8u) != 0u) ? (v_tc%u.w >= 0.0) : (v_tc%u.w < 0.0)))\n"
+                "        discard;\n"
+                "    vec4 r%u = vec4(0.0);\n",
+                s, s * 4u,
+                s, s, s,
+                s, s, s,
+                s, s, s,
+                s, s, s,
+                ridx);
         } else if (mode >= 6u) {
             sb_appendf(&sb, "    vec4 r%u = vec4(0.0);\n", ridx);
         } else {

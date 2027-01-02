@@ -1,0 +1,41 @@
+name: Linux OpenGL Build & Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config libsdl2-dev libepoxy-dev
+
+      - name: Configure (Release, OpenGL 4.3)
+        run: |
+          cmake -S bf2_recomp -B build-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBF2_ENABLE_OPENGL=ON
+
+      - name: Build
+        run: cmake --build build-linux --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build-linux --output-on-failure
+
+      - name: Package & verify Linux release tarball
+        run: |
+          mkdir -p out-linux
+          sh tools/build_linux_release.sh build-linux/swbf2_recomp out-linux/BF2classicRecomp-Linux-x64-OpenGL.tar.gz
+          mkdir -p verify-pkg
+          tar -xzf out-linux/BF2classicRecomp-Linux-x64-OpenGL.tar.gz -C verify-pkg
+          (cd verify-pkg && sha256sum -c SHA256SUMS)
+          python3 -m json.tool verify-pkg/recomplauncher.json >/dev/null
+          rm -rf verify-pkg out-linux

@@ -62,6 +62,21 @@ int main(void)
     assert(strcmp(get_env_safe("RECOMP_ACTIVE_MOD"), "Example Pack") == 0);
     printf("  [PASS] native argv with spaces\n");
 
+    /* RecompLauncher Easy Setup --prepare (= form and space-separated form) */
+    char *prep_eq[] = {"./swbf2_recomp", "--prepare", "--install-dir=/tmp/bf2 inst", "--game=/tmp/SWBF2.iso", NULL};
+    parse_recomp_args(4, prep_eq);
+    assert(strcmp(get_env_safe("RECOMP_PREPARE"), "1") == 0);
+    assert(strcmp(get_env_safe("RECOMP_INSTALL_DIR"), "/tmp/bf2 inst") == 0);
+    assert(strcmp(get_env_safe("RECOMP_PREPARE_GAME"), "/tmp/SWBF2.iso") == 0);
+    printf("  [PASS] --prepare with = args\n");
+
+    char *prep_sp[] = {"./swbf2_recomp", "--prepare", "--install-dir", "/var/games/bf2", "--game", "/mnt/disc dir/bf2.xiso", NULL};
+    parse_recomp_args(6, prep_sp);
+    assert(strcmp(get_env_safe("RECOMP_PREPARE"), "1") == 0);
+    assert(strcmp(get_env_safe("RECOMP_INSTALL_DIR"), "/var/games/bf2") == 0);
+    assert(strcmp(get_env_safe("RECOMP_PREPARE_GAME"), "/mnt/disc dir/bf2.xiso") == 0);
+    printf("  [PASS] --prepare with space-separated args\n");
+
     printf("All CLI Argument Parser tests passed successfully!\n");
     return 0;
 }

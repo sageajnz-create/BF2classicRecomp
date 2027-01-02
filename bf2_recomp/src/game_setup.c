@@ -21,6 +21,7 @@
 
 #include "game_setup.h"
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +48,7 @@
 #  define gs_strcasecmp _stricmp
 #else
 #  include <SDL.h>
+#  include <dirent.h>
 #  include <errno.h>
 #  include <fcntl.h>
 #  include <signal.h>
@@ -1246,10 +1248,618 @@ int game_setup_locate(char *out, size_t n)
         return 0;
     }
 #endif
-    if (env_on("RECOMP_HEADLESS")) {
+    if (env_on("RECOMP_HEADLESS") || env_on("RECOMPLAUNCHER")) {
         fprintf(stderr, "[SETUP] %s%sNo game files found. Start with --game-dir <folder> or --iso <disc image>.\n",
                 note, *note ? "\n" : "");
         return 0;
     }
     return run_setup(out, n, note, sizeof note);
+}
+
+/* ── Headless RecompLauncher Easy Setup (--prepare) ───────── */
+
+#define BF2_XBE_MAGIC    0x48454258u /* "XBEH" */
+#define BF2_XBE_TITLE_ID 0x4C41001Au /* Star Wars: Battlefront II (2005) */
+
+static void emit_prepare_line(const char *prefix, const char *fmt, ...)
+{
+    char msg[2048];
+    size_t i;
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    for (i = 0; msg[i]; i++) {
+        if (msg[i] == '\r' || msg[i] == '\n' || msg[i] == '\t')
+            msg[i] = ' ';
+    }
+    if (prefix && *prefix)
+        printf("%s %s\n", prefix, msg);
+    else
+        printf("%s\n", msg);
+    fflush(stdout);
+}
+
+static int verify_xbe_file(const char *path, char *err, size_t errn)
+{
+    FILE *f;
+    uint64_t size;
+    unsigned char hdr[0x184];
+    unsigned char cert[0x10];
+    uint32_t magic, base_addr, cert_addr, title_id;
+    int64_t cert_off;
+
+    f = game_setup_fopen(path, "rb");
+    if (!f) {
+        snprintf(err, errn, "Could not open default.xbe for verification.");
+        return 0;
+    }
+    size = file_size(f);
+    if (size < sizeof hdr || !seek64(f, 0) || fread(hdr, 1, sizeof hdr, f) != sizeof hdr) {
+        fclose(f);
+        snprintf(err, errn, "The selected default.xbe is not a valid original Xbox executable (missing XBEH header).");
+        return 0;
+    }
+    magic = rd32(hdr);
+    if (magic != BF2_XBE_MAGIC) {
+        fclose(f);
+        snprintf(err, errn, "The selected default.xbe is not a valid original Xbox executable (missing XBEH header).");
+        return 0;
+    }
+    base_addr = rd32(hdr + 0x104);
+    cert_addr = rd32(hdr + 0x118);
+    cert_off = (int64_t)cert_addr - (int64_t)base_addr;
+    if (cert_off < 0 || (uint64_t)cert_off + 0xB0u > size ||
+        !seek64(f, (uint64_t)cert_off) || fread(cert, 1, sizeof cert, f) != sizeof cert) {
+        fclose(f);
+        snprintf(err, errn, "The selected default.xbe has a malformed Xbox certificate header.");
+        return 0;
+    }
+    fclose(f);
+    title_id = rd32(cert + 0x08);
+    if (title_id != BF2_XBE_TITLE_ID) {
+        snprintf(err, errn,
+                 "This Xbox executable is not Star Wars: Battlefront II (2005) "
+                 "(expected Title ID %08X, got %08X).",
+                 BF2_XBE_TITLE_ID, title_id);
+        return 0;
+    }
+    return 1;
+}
+
+static int has_complete_game_dir(const char *dir)
+{
+    char p[GS_PATH];
+    return has_xbe(dir) &&
+           join(p, sizeof p, dir, "Data") && is_dir(p) &&
+           join(p, sizeof p, dir, "media") && is_dir(p);
+}
+
+static int has_compressed_ext(const char *path)
+{
+    static const char *const exts[] = { ".7z", ".zip", ".rar", ".gz", ".bz2", ".xz", ".chd", ".rvz", ".cso", NULL };
+    const char *dot = strrchr(path, '.');
+    int i;
+    if (!dot)
+        return 0;
+    for (i = 0; exts[i]; i++) {
+        if (!gs_strcasecmp(dot, exts[i]))
+            return 1;
+    }
+    return 0;
+}
+
+static int is_wrong_input_error(const char *err)
+{
+    return strstr(err, "not an Xbox") != NULL ||
+           strstr(err, "no default.xbe") != NULL ||
+           strstr(err, "damaged") != NULL ||
+           strstr(err, "invalid file name") != NULL ||
+           strstr(err, "too long") != NULL;
+}
+
+static void remove_tree(const char *path)
+{
+#ifdef _WIN32
+    WCHAR wpattern[GS_PATH], wpath[GS_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    char child[GS_PATH];
+
+    if (!widen(path, wpath, GS_PATH))
+        return;
+    DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+        return;
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY)
+            RemoveDirectoryW(wpath);
+        else
+            DeleteFileW(wpath);
+        return;
+    }
+    if (join(child, sizeof child, path, "*") && widen(child, wpattern, GS_PATH)) {
+        h = FindFirstFileW(wpattern, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                char name[GS_PATH];
+                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+                    continue;
+                if (narrow(fd.cFileName, name, sizeof name) &&
+                    join(child, sizeof child, path, name))
+                    remove_tree(child);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    RemoveDirectoryW(wpath);
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                char child[GS_PATH];
+                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+                    continue;
+                if (join(child, sizeof child, path, de->d_name))
+                    remove_tree(child);
+            }
+            closedir(d);
+        }
+        rmdir(path);
+    } else {
+        unlink(path);
+    }
+#endif
+}
+
+static void cleanup_stale_imports(const char *install_dir)
+{
+#ifdef _WIN32
+    char pattern[GS_PATH];
+    WCHAR wpattern[GS_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    if (!join(pattern, sizeof pattern, install_dir, ".disc-import-*") ||
+        !widen(pattern, wpattern, GS_PATH))
+        return;
+    h = FindFirstFileW(wpattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            char name[GS_PATH], child[GS_PATH];
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                narrow(fd.cFileName, name, sizeof name) &&
+                join(child, sizeof child, install_dir, name))
+                remove_tree(child);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(install_dir);
+    struct dirent *de;
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        if (!strncmp(de->d_name, ".disc-import-", 13)) {
+            char child[GS_PATH];
+            if (join(child, sizeof child, install_dir, de->d_name))
+                remove_tree(child);
+        }
+    }
+    closedir(d);
+#endif
+}
+
+typedef struct {
+    int last_pct;
+} PrepareProgress;
+
+static int prepare_progress_cb(void *ctx, uint64_t done, uint64_t total, const char *name)
+{
+    PrepareProgress *pp = (PrepareProgress *)ctx;
+    int pct = total ? (int)(done * 100u / total) : 100;
+    double scaled;
+    (void)name;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (pct == pp->last_pct)
+        return 0;
+    pp->last_pct = pct;
+    /* Reserve 0.01 for checking and 1 for completion. */
+    scaled = 0.02 + 0.97 * ((double)pct / 100.0);
+    emit_prepare_line(NULL, "progress %.2f Importing Battlefront II disc (%d%%)", scaled, pct);
+    return 0;
+}
+
+typedef struct {
+    uint64_t total;
+    uint64_t done;
+    unsigned char *buf;
+    PrepareProgress *pp;
+    char *err;
+    size_t errn;
+    int is_io_error;
+} DirCopyJob;
+
+static int copy_single_file(DirCopyJob *j, const char *src, const char *dst, const char *name)
+{
+    FILE *in, *out;
+    size_t nread;
+
+    in = game_setup_fopen(src, "rb");
+    if (!in) {
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Could not open source file: %s", src);
+        return 0;
+    }
+    out = game_setup_fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Could not create destination file: %s", dst);
+        return 0;
+    }
+    while ((nread = fread(j->buf, 1, 1u << 20, in)) > 0) {
+        if (fwrite(j->buf, 1, nread, out) != nread) {
+            fclose(in);
+            fclose(out);
+            j->is_io_error = 1;
+            snprintf(j->err, j->errn, "Writing failed (is the disk full?): %s", dst);
+            return 0;
+        }
+        j->done += nread;
+        prepare_progress_cb(j->pp, j->done, j->total, name);
+    }
+    if (ferror(in)) {
+        fclose(in);
+        fclose(out);
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Reading source file failed: %s", src);
+        return 0;
+    }
+    fclose(in);
+    if (fclose(out) != 0) {
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Writing failed (is the disk full?): %s", dst);
+        return 0;
+    }
+    return 1;
+}
+
+static int dir_walk_copy(DirCopyJob *j, const char *src_dir, const char *dst_dir, int depth)
+{
+    if (depth > 32) {
+        snprintf(j->err, j->errn, "Disc folder nests directories too deeply.");
+        return 0;
+    }
+    if (dst_dir && !game_setup_mkdir(dst_dir)) {
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Could not create folder: %s", dst_dir);
+        return 0;
+    }
+#ifdef _WIN32
+    char pattern[GS_PATH];
+    WCHAR wpattern[GS_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    if (!join(pattern, sizeof pattern, src_dir, "*") || !widen(pattern, wpattern, GS_PATH)) {
+        snprintf(j->err, j->errn, "Path is too long: %s", src_dir);
+        return 0;
+    }
+    h = FindFirstFileW(wpattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Could not read folder: %s", src_dir);
+        return 0;
+    }
+    do {
+        char name[GS_PATH], s_path[GS_PATH], d_path[GS_PATH];
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            FindClose(h);
+            snprintf(j->err, j->errn, "Choose a disc extraction without links or junctions.");
+            return 0;
+        }
+        if (!narrow(fd.cFileName, name, sizeof name) ||
+            !join(s_path, sizeof s_path, src_dir, name) ||
+            (dst_dir && !join(d_path, sizeof d_path, dst_dir, name))) {
+            FindClose(h);
+            snprintf(j->err, j->errn, "Path is too long inside: %s", src_dir);
+            return 0;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!dir_walk_copy(j, s_path, dst_dir ? d_path : NULL, depth + 1)) {
+                FindClose(h);
+                return 0;
+            }
+        } else if (!dst_dir) {
+            j->total += ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        } else {
+            if (!copy_single_file(j, s_path, d_path, name)) {
+                FindClose(h);
+                return 0;
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return 1;
+#else
+    DIR *d = opendir(src_dir);
+    struct dirent *de;
+    if (!d) {
+        j->is_io_error = 1;
+        snprintf(j->err, j->errn, "Could not read folder: %s", src_dir);
+        return 0;
+    }
+    while ((de = readdir(d)) != NULL) {
+        char s_path[GS_PATH], d_path[GS_PATH];
+        struct stat st;
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        if (!join(s_path, sizeof s_path, src_dir, de->d_name) ||
+            (dst_dir && !join(d_path, sizeof d_path, dst_dir, de->d_name))) {
+            closedir(d);
+            snprintf(j->err, j->errn, "Path is too long inside: %s", src_dir);
+            return 0;
+        }
+        if (lstat(s_path, &st) != 0) {
+            closedir(d);
+            j->is_io_error = 1;
+            snprintf(j->err, j->errn, "Could not inspect file: %s", s_path);
+            return 0;
+        }
+        if (S_ISLNK(st.st_mode)) {
+            closedir(d);
+            snprintf(j->err, j->errn, "Choose a disc extraction without symbolic links.");
+            return 0;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (!dir_walk_copy(j, s_path, dst_dir ? d_path : NULL, depth + 1)) {
+                closedir(d);
+                return 0;
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            if (!dst_dir) {
+                j->total += (uint64_t)st.st_size;
+            } else if (!copy_single_file(j, s_path, d_path, de->d_name)) {
+                closedir(d);
+                return 0;
+            }
+        }
+    }
+    closedir(d);
+    return 1;
+#endif
+}
+
+static int prepare_from_folder(const char *source, const char *staging, PrepareProgress *pp,
+                               char *err, size_t errn, int *out_io_error)
+{
+    static const char *const extra_files[] = { "dashupdate.xbe", "downloader.xbe", "update.xbe", NULL };
+    static const char *const dirs[] = { "Data", "media", NULL };
+    char src_p[GS_PATH], dst_p[GS_PATH];
+    DirCopyJob j;
+    int i, ok = 1;
+
+    *out_io_error = 0;
+    if (!has_complete_game_dir(source)) {
+        snprintf(err, errn, "Choose the folder containing default.xbe, Data, and media.");
+        return 0;
+    }
+    if (!join(src_p, sizeof src_p, source, "default.xbe") || !verify_xbe_file(src_p, err, errn))
+        return 0;
+
+    memset(&j, 0, sizeof j);
+    j.pp = pp;
+    j.err = err;
+    j.errn = errn;
+
+    /* Measure total bytes before creating staging contents. */
+    {
+        FILE *xf = game_setup_fopen(src_p, "rb");
+        if (xf) {
+            j.total += file_size(xf);
+            fclose(xf);
+        }
+    }
+    for (i = 0; extra_files[i]; i++) {
+        if (join(src_p, sizeof src_p, source, extra_files[i]) && is_file(src_p)) {
+            FILE *xf = game_setup_fopen(src_p, "rb");
+            if (xf) {
+                j.total += file_size(xf);
+                fclose(xf);
+            }
+        }
+    }
+    for (i = 0; ok && dirs[i]; i++) {
+        if (join(src_p, sizeof src_p, source, dirs[i]))
+            ok = dir_walk_copy(&j, src_p, NULL, 0);
+    }
+    if (!ok) {
+        *out_io_error = j.is_io_error;
+        return 0;
+    }
+
+    if (!mkdir_p(staging)) {
+        *out_io_error = 1;
+        snprintf(err, errn, "Could not create staging folder: %s", staging);
+        return 0;
+    }
+    {
+        uint64_t avail = free_space(staging);
+        if (avail != UINT64_MAX && avail < j.total) {
+            *out_io_error = 1;
+            snprintf(err, errn, "Not enough free space in %s (need %.1f GB, %.1f GB free).",
+                     staging, j.total / 1e9, avail / 1e9);
+            return 0;
+        }
+    }
+    j.buf = (unsigned char *)malloc(1u << 20);
+    if (!j.buf) {
+        *out_io_error = 1;
+        snprintf(err, errn, "Out of memory while importing disc folder.");
+        return 0;
+    }
+
+    for (i = 0; ok && extra_files[i]; i++) {
+        if (join(src_p, sizeof src_p, source, extra_files[i]) && is_file(src_p)) {
+            if (!join(dst_p, sizeof dst_p, staging, extra_files[i]) ||
+                !copy_single_file(&j, src_p, dst_p, extra_files[i]))
+                ok = 0;
+        }
+    }
+    for (i = 0; ok && dirs[i]; i++) {
+        if (!join(src_p, sizeof src_p, source, dirs[i]) ||
+            !join(dst_p, sizeof dst_p, staging, dirs[i]) ||
+            !dir_walk_copy(&j, src_p, dst_p, 0))
+            ok = 0;
+    }
+    /* Copy default.xbe last so an interrupted import never looks complete. */
+    if (ok) {
+        if (!join(src_p, sizeof src_p, source, "default.xbe") ||
+            !join(dst_p, sizeof dst_p, staging, "default.xbe") ||
+            !copy_single_file(&j, src_p, dst_p, "default.xbe"))
+            ok = 0;
+    }
+    free(j.buf);
+    *out_io_error = j.is_io_error;
+    return ok;
+}
+
+int game_setup_prepare(const char *install_dir, const char *game_source)
+{
+    char inst[GS_PATH], dest[GS_PATH], staging[GS_PATH], xbe_p[GS_PATH], err[GS_PATH * 2];
+    char stage_name[64];
+    PrepareProgress pp;
+    int ok = 0, io_error = 0;
+    unsigned long pid;
+
+    emit_prepare_line(NULL, "progress 0.01 Checking your Xbox disc");
+
+    if (install_dir && *install_dir) {
+        if (snprintf(inst, sizeof inst, "%s", install_dir) >= (int)sizeof inst) {
+            emit_prepare_line(NULL, "Install directory path is too long.");
+            return 1;
+        }
+    } else {
+        exe_dir(inst, sizeof inst);
+    }
+
+    if (!mkdir_p(inst)) {
+        emit_prepare_line(NULL, "Could not access install directory: %s", inst);
+        return 1;
+    }
+    cleanup_stale_imports(inst);
+
+    if (!join(dest, sizeof dest, inst, "game_files") ||
+        !join(xbe_p, sizeof xbe_p, dest, "default.xbe")) {
+        emit_prepare_line(NULL, "Install directory path is too long.");
+        return 1;
+    }
+
+    /* Already imported and verified (e.g. update re-run or after Free Up Space). */
+    if (has_complete_game_dir(dest)) {
+        if (!verify_xbe_file(xbe_p, err, sizeof err)) {
+            emit_prepare_line("wrong-input game", "%s", err);
+            return 1;
+        }
+        emit_prepare_line(NULL, "progress 1 Already set up");
+        return 0;
+    }
+
+    if (!game_source || !*game_source) {
+        emit_prepare_line("wrong-input game",
+                          "Game files are missing. Select your original Xbox Battlefront II (2005) disc again.");
+        return 1;
+    }
+
+#ifdef _WIN32
+    pid = (unsigned long)GetCurrentProcessId();
+#else
+    pid = (unsigned long)getpid();
+#endif
+    snprintf(stage_name, sizeof stage_name, ".disc-import-%lu", pid);
+    if (!join(staging, sizeof staging, inst, stage_name)) {
+        emit_prepare_line(NULL, "Install directory path is too long.");
+        return 1;
+    }
+    remove_tree(staging);
+
+    memset(&pp, 0, sizeof pp);
+    pp.last_pct = -1;
+    err[0] = '\0';
+
+    if (is_dir(game_source)) {
+        ok = prepare_from_folder(game_source, staging, &pp, err, sizeof err, &io_error);
+    } else if (is_file(game_source)) {
+        int rc = xiso_extract_all(game_source, staging, prepare_progress_cb, &pp, err, sizeof err);
+        if (rc == 1) {
+            ok = 1;
+        } else if (rc == 0) {
+            if (has_compressed_ext(game_source) && strstr(err, "not an Xbox")) {
+                snprintf(err, sizeof err,
+                         "Compressed or converted disc archives are not supported. "
+                         "Supply an uncompressed .iso/.xiso image or extracted disc folder.");
+                io_error = 0;
+            } else {
+                io_error = !is_wrong_input_error(err);
+            }
+        } else {
+            snprintf(err, sizeof err, "Import was cancelled.");
+            io_error = 1;
+        }
+    } else {
+        snprintf(err, sizeof err, "The selected Battlefront II disc file or folder could not be found.");
+        io_error = 0;
+    }
+
+    if (!ok) {
+        remove_tree(staging);
+        emit_prepare_line(io_error ? NULL : "wrong-input game", "%s",
+                          err[0] ? err : "Could not import the Xbox Battlefront II disc.");
+        return 1;
+    }
+
+    if (!has_complete_game_dir(staging)) {
+        remove_tree(staging);
+        emit_prepare_line("wrong-input game",
+                          "The import is missing game data (default.xbe, Data, or media). Choose a complete disc dump.");
+        return 1;
+    }
+    if (!join(xbe_p, sizeof xbe_p, staging, "default.xbe") || !verify_xbe_file(xbe_p, err, sizeof err)) {
+        remove_tree(staging);
+        emit_prepare_line("wrong-input game", "%s", err);
+        return 1;
+    }
+
+    /* Replace any partial/incomplete destination folder atomically. */
+    if (is_dir(dest) || is_file(dest))
+        remove_tree(dest);
+#ifdef _WIN32
+    {
+        WCHAR wsrc[GS_PATH], wdst[GS_PATH];
+        if (!widen(staging, wsrc, GS_PATH) || !widen(dest, wdst, GS_PATH) ||
+            !MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING)) {
+            remove_tree(staging);
+            emit_prepare_line(NULL, "Could not finalize game_files folder.");
+            return 1;
+        }
+    }
+#else
+    if (rename(staging, dest) != 0) {
+        int e = errno;
+        remove_tree(staging);
+        emit_prepare_line(NULL, "Could not finalize game_files folder: %s", strerror(e));
+        return 1;
+    }
+#endif
+
+    emit_prepare_line(NULL, "progress 1 Ready to play");
+    return 0;
 }

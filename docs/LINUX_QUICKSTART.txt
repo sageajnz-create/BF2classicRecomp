@@ -1,19 +1,29 @@
-Battlefront II Recompilation
-Free native Linux x86-64 OpenGL preview
+Battlefront II Recompilation (v0.1.7)
+Native Linux x86-64 OpenGL Release
 
 Requirements
-- Linux x86-64 with glibc 2.38 or newer, SDL2 and libepoxy.
+- Linux x86-64 with glibc 2.38 or newer, SDL2, and libepoxy.
 - OpenGL 4.3 Core GPU driver.
 
-Extract the archive into a writable folder and place default.xbe, Data/ and
-media/ from your own original Xbox Battlefront II disc alongside swbf2_recomp.
-Launch ./swbf2_recomp -windowed or ./swbf2_recomp -fullscreen. In Steam, add
-swbf2_recomp as a non-Steam game, use this folder as Start In, and leave forced
-compatibility off. Press F1 or Home for the in-game settings.
+Setup (RecompLauncher Easy Setup or Manual)
+- RecompLauncher: point Easy Setup at your uncompressed original Xbox
+  Battlefront II (2005) .iso/.xiso image or extracted disc folder (all
+  regions and revisions supported). swbf2_recomp handles --prepare natively.
+- Manual: extract this archive into a writable folder and place default.xbe,
+  Data/, and media/ inside game_files/ beside swbf2_recomp (or launch with
+  --game-dir <folder> or --iso <disc.iso>).
 
-This package defaults to 60 FPS and eight 512-frame SDL audio buffers. The
-extra audio headroom increases latency. To carry over your own INI from
-Preview 6, set fps_limit=60 and add audio_buffer_count=8 in the Audio section.
-Keep a backup of your saves/ directory and INI before updating.
+Playing
+- Launch ./swbf2_recomp (or pass -windowed / -fullscreen).
+- In Steam / Steam Deck, add swbf2_recomp as a non-Steam game, set Start In
+  to this folder, and leave forced Proton/compatibility off.
+- Press F1 or Home for the in-game Holo-HUD settings & keybinds menu.
+  Changes to aspect ratio, CAS sharpening, VSync, FPS cap, and mouse/keybinds
+  apply immediately.
 
-Verify the files with sha256sum -c SHA256SUMS after extraction.
+Defaults
+- This package ships with fps_limit=60 and audio_buffer_count=8 (512-frame
+  SDL audio buffers) for smooth pacing and underrun headroom on Linux/Deck.
+  Keep a backup of your saves/ directory and bf2_recomp.ini before updating.
+
+Verify the extracted files with: sha256sum -c SHA256SUMS

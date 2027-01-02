@@ -16,6 +16,13 @@
  * Returns 0 if the player quit setup or no files could be found. */
 int game_setup_locate(char *out_dir, size_t out_size);
 
+/* Headless RecompLauncher Easy Setup prepare step.
+ * Validates an existing game_files install or imports an uncompressed Xbox
+ * Battlefront II (2005) ISO/XISO or extracted folder into
+ * <install_dir>/game_files, emitting `progress <0..1> <label>` or
+ * `wrong-input game <reason>` lines to stdout. Returns 0 on success. */
+int game_setup_prepare(const char *install_dir, const char *game_source);
+
 /* fopen / mkdir taking UTF-8 paths on every host. game_setup_mkdir returns
  * nonzero if the directory exists afterwards. */
 FILE *game_setup_fopen(const char *path, const char *mode);

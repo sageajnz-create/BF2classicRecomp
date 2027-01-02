@@ -543,7 +543,7 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertEqual(game_in["check"]["file"], "default.xbe")
         self.assertEqual(game_in["check"]["xdvdfs"], "default.xbe")
         prep = data["prepare"]
-        self.assertEqual(prep["program"], ["Play Battlefront II.exe"])
+        self.assertEqual(prep["program"], ["Play Battlefront II.exe", "swbf2_recomp"])
         self.assertIn("--game={input:game}", prep["args"])
         self.assertIn("--prepare", prep["args"])
         self.assertTrue(prep["keeps_copy"])

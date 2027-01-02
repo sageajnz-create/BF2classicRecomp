@@ -130,7 +130,7 @@ typedef struct {
     uint32_t alpha[4];
     float    half_dim[2];
     uint32_t visibility_slot;
-    float    pad;
+    uint32_t clip_plane_mode;
 } GlDrawInfo;
 
 typedef struct {
@@ -281,6 +281,80 @@ static int64_t world_ticks_ns(void)
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+enum {
+    ASPECT_MODE_AUTO    = 0,
+    ASPECT_MODE_16_9    = 1,
+    ASPECT_MODE_4_3     = 2,
+    ASPECT_MODE_16_10   = 3,
+    ASPECT_MODE_21_9    = 4,
+    ASPECT_MODE_32_9    = 5,
+    ASPECT_MODE_STRETCH = 6
+};
+
+static struct {
+    int inited;
+    int aspect_mode;
+    int cas;
+    int vsync;
+    int show_fps;
+    int fps_limit;
+    char base_title[128];
+} s_present_cfg;
+
+static int parse_aspect_mode(const char *s)
+{
+    if (!s || !*s)
+        return ASPECT_MODE_AUTO;
+    if (!strcmp(s, "16:9") || !strcmp(s, "widescreen") || !strcmp(s, "16/9"))
+        return ASPECT_MODE_16_9;
+    if (!strcmp(s, "4:3") || !strcmp(s, "4/3"))
+        return ASPECT_MODE_4_3;
+    if (!strcmp(s, "16:10") || !strcmp(s, "16/10"))
+        return ASPECT_MODE_16_10;
+    if (!strcmp(s, "21:9") || !strcmp(s, "21/9") || !strcmp(s, "ultrawide"))
+        return ASPECT_MODE_21_9;
+    if (!strcmp(s, "32:9") || !strcmp(s, "32/9") || !strcmp(s, "superultrawide"))
+        return ASPECT_MODE_32_9;
+    if (!strcmp(s, "stretch") || !strcmp(s, "fill") || !strcmp(s, "full"))
+        return ASPECT_MODE_STRETCH;
+    return ASPECT_MODE_AUTO;
+}
+
+static void present_cfg_ensure_init(void)
+{
+    if (__atomic_load_n(&s_present_cfg.inited, __ATOMIC_ACQUIRE))
+        return;
+    const char *e;
+    int am = parse_aspect_mode(getenv("RECOMP_ASPECT"));
+    e = getenv("RECOMP_CAS");
+    int cas = (e && *e) ? (e[0] != '0') : 1;
+    e = getenv("RECOMP_PRESENT_VSYNC");
+    int vsync = (e && *e && e[0] != '0') ? 1 : 0;
+    e = getenv("RECOMP_SHOW_FPS");
+    int show_fps = (e && *e && e[0] == '0') ? 0 : 1;
+    e = getenv("RECOMP_FPS_LIMIT");
+    int fps_lim = (e && *e) ? atoi(e) : 0;
+    e = getenv("RECOMP_WINDOW_TITLE");
+    snprintf(s_present_cfg.base_title, sizeof s_present_cfg.base_title,
+             "%s", (e && *e) ? e : "Star Wars: Battlefront II - Native PC Recomp");
+    __atomic_store_n(&s_present_cfg.aspect_mode, am, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.cas, cas, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.vsync, vsync, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.show_fps, show_fps, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.fps_limit, fps_lim > 0 ? fps_lim : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.inited, 1, __ATOMIC_RELEASE);
+}
+
+static int world_aspect_is_16_9(void)
+{
+    static int s_169 = -1;
+    if (s_169 < 0) {
+        const char *e = getenv("RECOMP_ASPECT");
+        s_169 = (e && (!strcmp(e, "16:9") || !strcmp(e, "widescreen") || !strcmp(e, "16/9"))) ? 1 : 0;
+    }
+    return s_169;
+}
+
 static uint32_t world_res_scale(void)
 {
     static int s_scale = -1;
@@ -299,14 +373,47 @@ static uint32_t surface_scale(uint32_t width, uint32_t height)
     return (width == WIDTH && height == HEIGHT) ? world_res_scale() : 1u;
 }
 
+static void surface_dims(uint32_t width, uint32_t height, uint32_t *out_w, uint32_t *out_h)
+{
+    uint32_t s = surface_scale(width, height);
+    uint32_t w = width * s;
+    uint32_t h = height * s;
+    if (s >= 2u && width == WIDTH && height == HEIGHT && world_aspect_is_16_9())
+        h = (w * 9u) / 16u;
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+static uint32_t scale_dim_to_surface(uint32_t dim, uint32_t surf_dim, uint32_t tex_dim)
+{
+    if (!surf_dim || surf_dim == tex_dim)
+        return dim;
+    return (uint32_t)(((uint64_t)dim * tex_dim + surf_dim / 2u) / surf_dim);
+}
+
 static uint32_t normalize_vis_pixels(uint32_t pixels)
 {
     uint32_t sc = world_res_scale();
-    if (sc > 1u && pixels > 0u) {
-        uint32_t area = sc * sc;
-        pixels = (pixels + area - 1u) / area;
+    if (sc <= 1u || !pixels)
+        return pixels;
+    uint32_t tw, th;
+    surface_dims(WIDTH, HEIGHT, &tw, &th);
+    uint64_t div = (uint64_t)tw * th;
+    uint64_t base = (uint64_t)WIDTH * HEIGHT;
+    uint32_t out = (uint32_t)(((uint64_t)pixels * base + div / 2u) / div);
+    return out ? out : 1u;
+}
+
+static int program_has_clip_plane(const Nv2aCombinerProgram *prog)
+{
+    if (!prog)
+        return 0;
+    uint32_t sp = prog->registers.stage_program;
+    for (int i = 0; i < 4; i++) {
+        if (((sp >> (i * 5)) & 31u) == 5u)
+            return 1;
     }
-    return pixels;
+    return 0;
 }
 
 void gpu_world_get_telemetry(double *out_fps, double *out_frame_ms,
@@ -365,7 +472,12 @@ void gpu_world_set_occlusion_conservative(int enabled)
 
 void gpu_world_apply_present_config(const char *aspect, int cas, int vsync, int show_fps, int fps_limit)
 {
-    (void)aspect; (void)cas; (void)vsync; (void)show_fps; (void)fps_limit;
+    present_cfg_ensure_init();
+    __atomic_store_n(&s_present_cfg.aspect_mode, parse_aspect_mode(aspect), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.cas, cas ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.vsync, vsync ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.show_fps, show_fps ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_present_cfg.fps_limit, fps_limit > 0 ? fps_limit : 0, __ATOMIC_RELAXED);
 }
 
 static int occlusion_conservative(void)
@@ -413,7 +525,7 @@ static const char *SRC_PREXFORM_VS =
 "    uvec4 alpha_state;\n"
 "    vec2 half_dim;\n"
 "    uint visibility_slot;\n"
-"    float pad;\n"
+"    uint clip_plane_mode;\n"
 "};\n"
 "layout(location = 0) noperspective out vec4 v_diffuse;\n"
 "layout(location = 1) noperspective out vec4 v_specular;\n"
@@ -628,7 +740,7 @@ static const char *SRC_GENERIC_PS =
 "    uvec4 alpha_state;\n"
 "    vec2 half_dim;\n"
 "    uint visibility_slot;\n"
-"    float pad;\n"
+"    uint clip_plane_mode;\n"
 "};\n"
 "layout(location = 0) noperspective in vec4 v_diffuse;\n"
 "layout(location = 1) noperspective in vec4 v_specular;\n"
@@ -712,6 +824,15 @@ static const char *SRC_GENERIC_PS =
 "            else if (s==2u) regs[10] = textureLod(cube2, cube_uv_face(tcs[2].xyz), 0.0);\n"
 "            else regs[11] = textureLod(cube3, cube_uv_face(tcs[3].xyz), 0.0);\n"
 "        } else if (mode == 4u) { regs[8u+s] = clamp(tcs[s], 0.0, 1.0); }\n"
+"        else if (mode == 5u) {\n"
+"            uint cpm = (clip_plane_mode >> (s * 4u)) & 15u;\n"
+"            if (((cpm & 1u) != 0u ? (tcs[s].x >= 0.0) : (tcs[s].x < 0.0)) ||\n"
+"                ((cpm & 2u) != 0u ? (tcs[s].y >= 0.0) : (tcs[s].y < 0.0)) ||\n"
+"                ((cpm & 4u) != 0u ? (tcs[s].z >= 0.0) : (tcs[s].z < 0.0)) ||\n"
+"                ((cpm & 8u) != 0u ? (tcs[s].w >= 0.0) : (tcs[s].w < 0.0)))\n"
+"                discard;\n"
+"            regs[8u+s] = vec4(0.0);\n"
+"        }\n"
 "        else if (mode >= 6u) { regs[8u+s] = vec4(0.0); }\n"
 "        else if (texture_scale[s].z == 0.0) { regs[8u+s] = vec4(1.0); }\n"
 "        else {\n"
@@ -792,7 +913,7 @@ static const char *SRC_UAV_VIS_PS =
 "    uvec4 alpha_state;\n"
 "    vec2 half_dim;\n"
 "    uint visibility_slot;\n"
-"    float pad;\n"
+"    uint clip_plane_mode;\n"
 "};\n"
 "layout(std430, binding = 5) buffer VisBuf { uint g_vis_counts[]; };\n"
 "layout(location = 0) out vec4 frag_color;\n"
@@ -1084,8 +1205,8 @@ static int init_world(void)
         return 0;
     }
 
-    const char *vsync_env = getenv("RECOMP_PRESENT_VSYNC");
-    int vsync = (vsync_env && *vsync_env && vsync_env[0] != '0') ? 1 : 0;
+    present_cfg_ensure_init();
+    int vsync = __atomic_load_n(&s_present_cfg.vsync, __ATOMIC_RELAXED);
     SDL_GL_SetSwapInterval(vsync);
     world.last_vsync = vsync;
 
@@ -1241,10 +1362,12 @@ static int init_world(void)
     reset_gl_caches();
 
     uint32_t sc = world_res_scale();
+    uint32_t tw, th;
+    surface_dims(WIDTH, HEIGHT, &tw, &th);
     fprintf(stderr, "[GL-WORLD] Initialized OpenGL %d.%d (%s), HD %ux (%ux%u), clip_ctrl=%d s3tc=%d aniso=%d\n",
             epoxy_gl_version() / 10, epoxy_gl_version() % 10,
             (const char *)glGetString(GL_RENDERER),
-            sc, WIDTH * sc, HEIGHT * sc,
+            sc, tw, th,
             world.has_clip_control, world.has_s3tc, world.has_aniso);
     return 1;
 }
@@ -1279,8 +1402,8 @@ static ColorSurface *bind_color(uint32_t *host, uint32_t width, uint32_t height)
         free_slot = 0;
     }
     ColorSurface *s = &world.color[free_slot];
-    uint32_t sc = surface_scale(width, height);
-    uint32_t tex_w = width * sc, tex_h = height * sc;
+    uint32_t tex_w, tex_h;
+    surface_dims(width, height, &tex_w, &tex_h);
     if (!s->tex || s->tex_w != tex_w || s->tex_h != tex_h) {
         delete_framebuffer(s->fbo);
         delete_texture(s->tex);
@@ -1295,7 +1418,7 @@ static ColorSurface *bind_color(uint32_t *host, uint32_t width, uint32_t height)
     s->height = height;
     s->pitch = width * 4u;
     glActiveTexture(texture_upload_unit);
-    if (sc == 1u) {
+    if (tex_w == width && tex_h == height) {
         glBindTexture(GL_TEXTURE_2D, s->tex);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)width, (GLsizei)height,
@@ -1348,8 +1471,8 @@ static DepthSurface *bind_depth(float *host, uint8_t *stencil, uint32_t stride,
         s = &world.depth[0];
     }
 
-    uint32_t sc = surface_scale(width, height);
-    uint32_t tex_w = width * sc, tex_h = height * sc;
+    uint32_t tex_w, tex_h;
+    surface_dims(width, height, &tex_w, &tex_h);
     if (!s->tex || s->tex_w != tex_w || s->tex_h != tex_h) {
         delete_framebuffer(s->fbo);
         if (s->tex) {
@@ -1378,7 +1501,8 @@ static DepthSurface *bind_depth(float *host, uint8_t *stencil, uint32_t stride,
     s->width = width;
     s->height = height;
 
-    int all_clear = (sc > 1u);
+    int scaled = (tex_w != width || tex_h != height);
+    int all_clear = scaled;
     if (all_clear) {
         for (uint32_t y = 0; y < height && all_clear; y++) {
             for (uint32_t x = 0; x < width; x++) {
@@ -1405,19 +1529,25 @@ static DepthSurface *bind_depth(float *host, uint8_t *stencil, uint32_t stride,
             world.depth_scratch = p;
             world.depth_scratch_cap = need;
         }
-        for (uint32_t y = 0; y < height; y++) {
-            for (uint32_t x = 0; x < width; x++) {
-                const unsigned cell = y * stride + x;
-                float z = host[cell] * (1.0f / 33554432.0f);
-                DepthPixel px = {z >= 1.0f ? 1.0f : z, stencil ? stencil[cell] : 0u};
-                if (sc == 1u) {
+        if (!scaled) {
+            for (uint32_t y = 0; y < height; y++) {
+                for (uint32_t x = 0; x < width; x++) {
+                    const unsigned cell = y * stride + x;
+                    float z = host[cell] * (1.0f / 33554432.0f);
+                    DepthPixel px = {z >= 1.0f ? 1.0f : z, stencil ? stencil[cell] : 0u};
                     world.depth_scratch[(size_t)y * width + x] = px;
-                } else {
-                    for (uint32_t dy = 0; dy < sc; dy++) {
-                        DepthPixel *row = world.depth_scratch + (size_t)(y * sc + dy) * tex_w + x * sc;
-                        for (uint32_t dx = 0; dx < sc; dx++)
-                            row[dx] = px;
-                    }
+                }
+            }
+        } else {
+            for (uint32_t dy = 0; dy < tex_h; dy++) {
+                uint32_t y = (uint32_t)((uint64_t)dy * height / tex_h);
+                DepthPixel *row = world.depth_scratch + (size_t)dy * tex_w;
+                for (uint32_t dx = 0; dx < tex_w; dx++) {
+                    uint32_t x = (uint32_t)((uint64_t)dx * width / tex_w);
+                    const unsigned cell = y * stride + x;
+                    float z = host[cell] * (1.0f / 33554432.0f);
+                    DepthPixel px = {z >= 1.0f ? 1.0f : z, stencil ? stencil[cell] : 0u};
+                    row[dx] = px;
                 }
             }
         }
@@ -1514,17 +1644,18 @@ static void sync_world(const Nv2aWorldRegion *regions, unsigned count,
                 if (p) { world.depth_scratch = p; world.depth_scratch_cap = need; }
             }
             if (world.depth_scratch && world.depth_scratch_cap >= need) {
-                uint32_t sx = s->tex_w / sw, sy = s->tex_h / sh;
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
                 glPixelStorei(GL_PACK_ALIGNMENT, 4);
                 glReadPixels(0, 0, (GLsizei)s->tex_w, (GLsizei)s->tex_h,
                              GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV,
                              world.depth_scratch);
                 for (uint32_t y = 0; y < sh; y++) {
-                    const DepthPixel *row = world.depth_scratch + (size_t)(y * sy) * s->tex_w;
+                    uint32_t sy_i = (uint32_t)((uint64_t)y * s->tex_h / sh);
+                    const DepthPixel *row = world.depth_scratch + (size_t)sy_i * s->tex_w;
                     for (uint32_t x = 0; x < sw; x++) {
+                        uint32_t sx_i = (uint32_t)((uint64_t)x * s->tex_w / sw);
                         unsigned cell = y * s->stride + x;
-                        const DepthPixel *px = &row[x * sx];
+                        const DepthPixel *px = &row[sx_i];
                         s->host[cell] = px->depth >= 1.0f ? 3.4e38f : px->depth * 33554432.0f;
                         if (s->stencil)
                             s->stencil[cell] = (uint8_t)(px->stencil & 0xFFu);
@@ -2071,10 +2202,11 @@ static int clear_color(uint32_t *target, uint32_t argb, uint32_t mask,
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearBufferfv(GL_COLOR, 0, value);
     } else {
-        uint32_t sc = surface_scale(surf_w, surf_h);
-        glScissor(0, 0, (GLsizei)(width * sc), (GLsizei)(height * sc));
-        world.bound_sc_w = width * sc;
-        world.bound_sc_h = height * sc;
+        uint32_t sc_w = scale_dim_to_surface(width, surf_w, surface->tex_w);
+        uint32_t sc_h = scale_dim_to_surface(height, surf_h, surface->tex_h);
+        glScissor(0, 0, (GLsizei)sc_w, (GLsizei)sc_h);
+        world.bound_sc_w = sc_w;
+        world.bound_sc_h = sc_h;
         glColorMask((mask & 0x00010000u) ? GL_TRUE : GL_FALSE,
                     (mask & 0x00000100u) ? GL_TRUE : GL_FALSE,
                     (mask & 0x00000001u) ? GL_TRUE : GL_FALSE,
@@ -2238,15 +2370,15 @@ static int bind_stage_textures(const Nv2aWorldTexture *tex4, ColorSurface *color
 }
 
 static GLuint begin_occlusion_query_or_uav(int visibility, const Nv2aRenderState *s,
-                                           int *out_uav_used, unsigned *out_uav_slot,
-                                           int *out_has_query)
+                                           int allow_uav, int *out_uav_used,
+                                           unsigned *out_uav_slot, int *out_has_query)
 {
     *out_uav_used = 0;
     *out_uav_slot = 0;
     *out_has_query = 0;
     if (!visibility || occlusion_conservative())
         return 0;
-    if (visibility_uav_can_handle(s)) {
+    if (allow_uav && visibility_uav_can_handle(s)) {
         *out_uav_used = 1;
         *out_uav_slot = begin_visibility_slot();
         return 0;
@@ -2275,7 +2407,8 @@ static int draw_world(const Nv2aWorldDraw *draw)
     if (!world.inited && !init_world())
         return 0;
 
-    const int shade = (s->color_mask & 0x01010101u) || s->alpha_test_enable;
+    const int has_clip_plane = program_has_clip_plane(draw->program);
+    const int shade = (s->color_mask & 0x01010101u) || s->alpha_test_enable || has_clip_plane;
     sync_incompatible(draw->color, draw->texture, shade);
 
     uint32_t dw = draw->width ? draw->width : WIDTH;
@@ -2291,10 +2424,11 @@ static int draw_world(const Nv2aWorldDraw *draw)
     GlDrawInfo info = {0};
     info.half_dim[0] = (float)surf_w * 0.5f;
     info.half_dim[1] = (float)surf_h * 0.5f;
+    info.clip_plane_mode = has_clip_plane ? s->clip_plane_mode : 0u;
 
     int uav_used = 0, has_query = 0;
     unsigned uav_slot = 0;
-    GLuint query = begin_occlusion_query_or_uav(draw->visibility, s, &uav_used, &uav_slot, &has_query);
+    GLuint query = begin_occlusion_query_or_uav(draw->visibility, s, !has_clip_plane, &uav_used, &uav_slot, &has_query);
     if (uav_used)
         info.visibility_slot = uav_slot;
 
@@ -2335,10 +2469,11 @@ static int draw_world(const Nv2aWorldDraw *draw)
 
     bind_targets(color, depth);
     apply_render_state(s, draw->depth);
-    uint32_t sc = surface_scale(surf_w, surf_h);
-    glScissor(0, 0, (GLsizei)(dw * sc), (GLsizei)(dh * sc));
-    world.bound_sc_w = dw * sc;
-    world.bound_sc_h = dh * sc;
+    uint32_t sc_w = scale_dim_to_surface(dw, surf_w, color->tex_w);
+    uint32_t sc_h = scale_dim_to_surface(dh, surf_h, color->tex_h);
+    glScissor(0, 0, (GLsizei)sc_w, (GLsizei)sc_h);
+    world.bound_sc_w = sc_w;
+    world.bound_sc_h = sc_h;
 
     uint32_t base = upload_world_vertices(draw->vertices, draw->vertex_count);
     bind_program(prog);
@@ -2379,7 +2514,8 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
     if (!world.inited && !init_world())
         return 0;
 
-    const int shade = (s->color_mask & 0x01010101u) || s->alpha_test_enable;
+    const int has_clip_plane = program_has_clip_plane(draw->program);
+    const int shade = (s->color_mask & 0x01010101u) || s->alpha_test_enable || has_clip_plane;
     sync_incompatible(draw->color, draw->texture, shade);
 
     uint32_t dw = draw->width ? draw->width : WIDTH;
@@ -2395,10 +2531,11 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
     GlDrawInfo info = {0};
     info.half_dim[0] = (float)surf_w * 0.5f;
     info.half_dim[1] = (float)surf_h * 0.5f;
+    info.clip_plane_mode = has_clip_plane ? s->clip_plane_mode : 0u;
 
     int uav_used = 0, has_query = 0;
     unsigned uav_slot = 0;
-    GLuint query = begin_occlusion_query_or_uav(draw->visibility, s, &uav_used, &uav_slot, &has_query);
+    GLuint query = begin_occlusion_query_or_uav(draw->visibility, s, !has_clip_plane, &uav_used, &uav_slot, &has_query);
     if (uav_used)
         info.visibility_slot = uav_slot;
 
@@ -2481,10 +2618,11 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
 
     bind_targets(color, depth);
     apply_render_state(s, draw->depth);
-    uint32_t sc = surface_scale(surf_w, surf_h);
-    glScissor(0, 0, (GLsizei)(dw * sc), (GLsizei)(dh * sc));
-    world.bound_sc_w = dw * sc;
-    world.bound_sc_h = dh * sc;
+    uint32_t sc_w = scale_dim_to_surface(dw, surf_w, color->tex_w);
+    uint32_t sc_h = scale_dim_to_surface(dh, surf_h, color->tex_h);
+    glScissor(0, 0, (GLsizei)sc_w, (GLsizei)sc_h);
+    world.bound_sc_w = sc_w;
+    world.bound_sc_h = sc_h;
 
     bind_program(prog);
     glBindVertexArray(world.empty_vao);
@@ -2517,20 +2655,20 @@ static int draw_world_program(const Nv2aWorldDrawProgram *draw)
 static void compute_aspect_viewport(uint32_t win_w, uint32_t win_h,
                                     int *vx, int *vy, int *vw, int *vh)
 {
-    const char *a = getenv("RECOMP_ASPECT");
-    double target = 4.0 / 3.0;
-    if (a && *a) {
-        if (!strcmp(a, "stretch") || !strcmp(a, "fill") || !strcmp(a, "full")) {
-            *vx = 0; *vy = 0; *vw = (int)win_w; *vh = (int)win_h;
-            return;
-        }
-        if (!strcmp(a, "16:9") || !strcmp(a, "widescreen") || !strcmp(a, "16/9")) target = 16.0 / 9.0;
-        else if (!strcmp(a, "16:10") || !strcmp(a, "16/10")) target = 16.0 / 10.0;
-        else if (!strcmp(a, "21:9") || !strcmp(a, "21/9") || !strcmp(a, "ultrawide")) target = 21.0 / 9.0;
-        else if (!strcmp(a, "32:9") || !strcmp(a, "32/9") || !strcmp(a, "superultrawide")) target = 32.0 / 9.0;
-        else if (!strcmp(a, "4:3") || !strcmp(a, "4/3")) target = 4.0 / 3.0;
-    } else {
-        target = 16.0 / 9.0;
+    present_cfg_ensure_init();
+    int am = __atomic_load_n(&s_present_cfg.aspect_mode, __ATOMIC_RELAXED);
+    double target = 16.0 / 9.0;
+    switch (am) {
+    case ASPECT_MODE_STRETCH:
+        *vx = 0; *vy = 0; *vw = (int)win_w; *vh = (int)win_h;
+        return;
+    case ASPECT_MODE_4_3:   target = 4.0 / 3.0; break;
+    case ASPECT_MODE_16_10: target = 16.0 / 10.0; break;
+    case ASPECT_MODE_21_9:  target = 21.0 / 9.0; break;
+    case ASPECT_MODE_32_9:  target = 32.0 / 9.0; break;
+    case ASPECT_MODE_16_9:
+    case ASPECT_MODE_AUTO:
+    default:                target = 16.0 / 9.0; break;
     }
 
     double win_aspect = (double)win_w / (double)(win_h ? win_h : 1u);
@@ -2655,8 +2793,8 @@ static int present_world(const void *target, uint32_t pitch)
     uint32_t win_w = WIDTH, win_h = HEIGHT;
     xbox_FramebufferWindowGetDrawableSize(&win_w, &win_h);
 
-    const char *vsync_env = getenv("RECOMP_PRESENT_VSYNC");
-    int want_vsync = (vsync_env && *vsync_env && vsync_env[0] != '0') ? 1 : 0;
+    present_cfg_ensure_init();
+    int want_vsync = __atomic_load_n(&s_present_cfg.vsync, __ATOMIC_RELAXED);
     if (want_vsync != world.last_vsync) {
         SDL_GL_SetSwapInterval(want_vsync);
         world.last_vsync = want_vsync;
@@ -2681,8 +2819,7 @@ static int present_world(const void *target, uint32_t pitch)
     world.bound_vp_w = world.bound_vp_h = 0;
     world.bound_sc_w = world.bound_sc_h = 0;
 
-    const char *cas_env = getenv("RECOMP_CAS");
-    int use_cas = (cas_env && *cas_env) ? (cas_env[0] != '0') : 1;
+    int use_cas = __atomic_load_n(&s_present_cfg.cas, __ATOMIC_RELAXED);
     bind_program(use_cas ? world.present_prog_cas : world.present_prog_linear);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, surface->tex);
@@ -2718,16 +2855,15 @@ static int present_world(const void *target, uint32_t pitch)
         s_fps_frames = 0;
         s_fps_last_ns = now_ns;
 
-        const char *show_fps_env = getenv("RECOMP_SHOW_FPS");
-        int show_fps = (show_fps_env && *show_fps_env && show_fps_env[0] == '0') ? 0 : 1;
-        const char *base_title = getenv("RECOMP_WINDOW_TITLE");
-        if (!base_title || !*base_title)
-            base_title = "Star Wars: Battlefront II - Native PC Recomp";
+        int show_fps = __atomic_load_n(&s_present_cfg.show_fps, __ATOMIC_RELAXED);
+        const char *base_title = s_present_cfg.base_title;
         if (show_fps) {
+            uint32_t tw, th;
+            surface_dims(WIDTH, HEIGHT, &tw, &th);
             char title[256];
             snprintf(title, sizeof title, "%s  |  %.1f FPS (%.2f ms)  |  %ux (%ux%u)  |  %u draws",
                      base_title, s_live_fps, s_live_frame_ms,
-                     world_res_scale(), WIDTH * world_res_scale(), HEIGHT * world_res_scale(),
+                     world_res_scale(), tw, th,
                      s_last_draws_in_frame);
             xbox_FramebufferWindowSetTitleText(title);
         } else {
@@ -2735,10 +2871,9 @@ static int present_world(const void *target, uint32_t pitch)
         }
     }
 
-    /* Frame rate limiter (RECOMP_FPS_LIMIT) */
+    /* Frame rate limiter (RECOMP_FPS_LIMIT / live overlay override) */
     {
-        const char *fl_env = getenv("RECOMP_FPS_LIMIT");
-        int fps_lim = (fl_env && *fl_env) ? atoi(fl_env) : 0;
+        int fps_lim = __atomic_load_n(&s_present_cfg.fps_limit, __ATOMIC_RELAXED);
         static int64_t s_last_present_ns = 0;
         if (fps_lim > 0) {
             int64_t target_ns = 1000000000LL / fps_lim;

@@ -13,6 +13,7 @@
   #include <strings.h>
   #define RECOMP_SETENV(k, v) setenv(k, v, 1)
   #define _stricmp strcasecmp
+  #define _strnicmp strncasecmp
 #endif
 
 typedef struct {
@@ -160,6 +161,33 @@ static void parse_args(RecompArgs *args)
         }
         else if (_stricmp(token, "-setup") == 0 || _stricmp(token, "--setup") == 0) {
             RECOMP_SETENV("RECOMP_SETUP", "1");
+        }
+        /* RecompLauncher Easy Setup headless prepare mode */
+        else if (_stricmp(token, "-prepare") == 0 || _stricmp(token, "--prepare") == 0) {
+            RECOMP_SETENV("RECOMP_PREPARE", "1");
+        }
+        else if (_strnicmp(token, "--install-dir=", 14) == 0) {
+            RECOMP_SETENV("RECOMP_INSTALL_DIR", token + 14);
+        }
+        else if (_strnicmp(token, "--install_dir=", 14) == 0) {
+            RECOMP_SETENV("RECOMP_INSTALL_DIR", token + 14);
+        }
+        else if (_stricmp(token, "--install-dir") == 0 || _stricmp(token, "--install_dir") == 0 ||
+                 _stricmp(token, "-install-dir") == 0 || _stricmp(token, "-install_dir") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_INSTALL_DIR", next_val);
+            }
+        }
+        else if (_strnicmp(token, "--game=", 7) == 0) {
+            RECOMP_SETENV("RECOMP_PREPARE_GAME", token + 7);
+        }
+        else if (_strnicmp(token, "-game=", 6) == 0) {
+            RECOMP_SETENV("RECOMP_PREPARE_GAME", token + 6);
+        }
+        else if (_stricmp(token, "--game") == 0 || _stricmp(token, "-game") == 0) {
+            if (get_next_token(args, next_val, sizeof(next_val))) {
+                RECOMP_SETENV("RECOMP_PREPARE_GAME", next_val);
+            }
         }
     }
 }
